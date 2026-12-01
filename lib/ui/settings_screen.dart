@@ -8,6 +8,7 @@ import '../gateway/device_info.dart';
 import '../gateway/gateway_devices.dart';
 import '../models/enums.dart';
 import '../models/key_action.dart';
+import '../services/zello/zello_service.dart';
 import '../state/radio_controller.dart';
 import 'theme.dart';
 
@@ -46,6 +47,13 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   final ScrollController _sc = ScrollController();
   late final TextEditingController _callSignController;
   bool _up = false;
+
+  // Zello-Felder (werden beim Oeffnen des Zello-Kastens befuellt)
+  final TextEditingController _zelloServer = TextEditingController();
+  final TextEditingController _zelloUser = TextEditingController();
+  final TextEditingController _zelloPassword = TextEditingController();
+  final TextEditingController _zelloChannel = TextEditingController();
+  bool _showZelloPassword = false;
   bool _down = true;
   String? _gwHint;
 
@@ -63,6 +71,10 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   void dispose() {
     _sc.dispose();
     _callSignController.dispose();
+    _zelloServer.dispose();
+    _zelloUser.dispose();
+    _zelloPassword.dispose();
+    _zelloChannel.dispose();
     super.dispose();
   }
 
@@ -605,13 +617,656 @@ class _SettingsDialogState extends State<_SettingsDialog> {
   }
 
   // ---------- Aufbau ----------
+  /// Geoeffneter Bereich (null = Uebersicht mit allen Kaesten)
+  _SettingsSection? _section;
+
+  void _open(_SettingsSection? section) {
+    if (section == _SettingsSection.zello) {
+      final zello = context.read<RadioController>().zello;
+      _zelloServer.text = zello.server;
+      _zelloUser.text = zello.username;
+      _zelloPassword.text = zello.password;
+      _zelloChannel.text = zello.channelName;
+    }
+    setState(() => _section = section);
+    // Jede Ansicht beginnt oben
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_sc.hasClients) return;
+      _sc.jumpTo(0);
+      _scrollChanged();
+    });
+  }
+
+  static const Color _cardColor = Color(0xFF1D1F23);
+  static const Color _cardBorder = Color(0xFF3A3E46);
+
+  Widget _badge(IconData icon, {double size = 44}) => Container(
+    width: size,
+    height: size,
+    decoration: BoxDecoration(
+      color: const Color(0xFF2B2620),
+      shape: BoxShape.circle,
+      border: Border.all(color: _amber.withValues(alpha: 0.75), width: 1.4),
+    ),
+    child: Icon(icon, color: _amber, size: size * 0.52),
+  );
+
+  /// Kasten 1 (immer sichtbar): Rufzeichen und Kanal-Info
+  Widget _stationPanel(RadioController r) {
+    final noCallSign = r.callSign.trim().isEmpty;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+      decoration: BoxDecoration(
+        color: _cardColor,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: noCallSign ? _amber.withValues(alpha: 0.8) : _cardBorder,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              _badge(_SettingsSection.station.icon, size: 40),
+              const SizedBox(width: 12),
+              Expanded(
+                child: TextField(
+                  controller: _callSignController,
+                  textCapitalization: TextCapitalization.characters,
+                  autocorrect: false,
+                  maxLength: 12,
+                  onChanged: r.setCallSign,
+                  decoration: const InputDecoration(
+                    labelText: 'Rufzeichen',
+                    hintText: 'Bitte Rufzeichen eingeben',
+                    counterText: '',
+                    isDense: true,
+                    // Hinweis auch ohne Fokus sichtbar
+                    floatingLabelBehavior: FloatingLabelBehavior.always,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    'KANAL ${r.channel}',
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                  Text(
+                    '${CbChannels.frequencyLabel(r.channel)} · '
+                    '${r.modulation.label}',
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: CbColors.textDim,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (noCallSign)
+            _small(
+              'Noch kein Rufzeichen eingetragen – bitte das eigene '
+              'Rufzeichen eingeben.',
+              color: _amber,
+            )
+          else
+            _small('CB-Funk-Kanäle 1–80. Kanal 9 ist der Notrufkanal.'),
+        ],
+      ),
+    );
+  }
+
+  /// Kasten in der Uebersicht: Symbol, Titel, Statuszeile
+  Widget _sectionTile(_SettingsSection section, String status) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: Material(
+      color: _cardColor,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: _cardBorder),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _open(section),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(14, 12, 10, 12),
+          child: Row(
+            children: [
+              _badge(section.icon),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      section.title,
+                      style: const TextStyle(
+                        fontSize: 16.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      status,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: CbColors.textDim,
+                        height: 1.3,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const Icon(Icons.chevron_right, color: CbColors.textDim),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+
+  static String _onOff(bool value) => value ? 'an' : 'aus';
+
+  List<Widget> _overview(RadioController r) {
+    final extras = <String>[
+      if (r.noiseBlanker) 'NB/ANL',
+      if (r.echo) 'Echo',
+      if (r.parrot) 'Papagei',
+      if (r.realisticRange) 'Reichweite ~1 km',
+    ];
+    final location = !r.shareLocation
+        ? 'Standort aus'
+        : r.preciseLocation
+        ? 'Genauer Standort'
+        : 'Ungefährer Standort (ca. 1 km)';
+    return [
+      _sectionTile(_SettingsSection.station, 'Antenne: ${r.antenna.title}'),
+      _sectionTile(
+        _SettingsSection.audio,
+        'Sendepegel ${(r.txLevel * 100).round()} % · Mikrofon '
+        '×${r.micSensitivity.toStringAsFixed(2)} · Lautstärke '
+        '${(r.volume * 100).round()} %',
+      ),
+      _sectionTile(
+        _SettingsSection.extras,
+        'Roger-Beep: ${_rogerBeepModes[r.beepMode.clamp(0, _rogerBeepModes.length - 1)]}'
+        ' · ${extras.isEmpty ? 'keine Zusatzfunktion aktiv' : 'aktiv: ${extras.join(', ')}'}',
+      ),
+      if (Platform.isWindows)
+        _sectionTile(
+          _SettingsSection.location,
+          '$location · CB-APRS ${_onOff(r.aprsEnabled)}',
+        ),
+      _sectionTile(
+        _SettingsSection.gateway,
+        'Gateway ${_onOff(r.gatewayEnabled)} · ${r.gatewayMode.label}',
+      ),
+      _sectionTile(
+        _SettingsSection.keys,
+        'Sendetaste: ${r.keys.labelFor(KeyAction.ptt)} · Umschalten statt '
+        'Halten ${_onOff(r.toggleInsteadOfHold)}',
+      ),
+      if (Platform.isWindows)
+        ListenableBuilder(
+          listenable: r.zello,
+          builder: (context, _) =>
+              _sectionTile(_SettingsSection.zello, _zelloSummary(r.zello)),
+        ),
+      if (r.isAndroid)
+        _sectionTile(
+          _SettingsSection.system,
+          'Hintergrunddienst: ${!r.systemStatusLoaded
+              ? 'Status wird geprüft'
+              : r.backgroundServiceRunning
+              ? 'Aktiv'
+              : 'Inaktiv'}',
+        ),
+    ];
+  }
+
+  List<Widget> _sectionContent(RadioController r, _SettingsSection section) {
+    final channels = CbChannels.gatewayChannels.join(', ');
+    switch (section) {
+      // ---- Kasten 1: Rufzeichen & Kanaele (Rufzeichen steht oben) ----
+      case _SettingsSection.station:
+        return [
+          _heading('Kanäle & Rufname'),
+          _small(
+            'CB-Funk-Kanäle 1–80. Kanal 9 ist der Notrufkanal.',
+            color: CbColors.text,
+          ),
+          _small('Das Rufzeichen trägst du oben im Kopfbereich ein.'),
+
+          // ---- Antenne ----
+          _heading('Antenne'),
+          _small(
+            'Wirkt sofort auf den Signalpegel, der über den Server gesendet '
+            'und von dir empfangen wird.',
+          ),
+          for (final a in Antenna.values)
+            _radioRow(
+              label: a.title,
+              selected: r.antenna == a,
+              onTap: () => r.setAntenna(a),
+            ),
+        ];
+
+      // ---- Kasten 2: Audio & Schieberegler ----
+      case _SettingsSection.audio:
+        return [
+          _slider(
+            'Sendepegel (Modulation)',
+            '${(r.txLevel * 100).round()} % · +${(r.txLevel * 14).round()} dB',
+            r.txLevel,
+            0,
+            1,
+            r.setTxLevel,
+            r.saveSettings,
+          ),
+          _small('Standard: 50 % / +7 dB.'),
+          _slider(
+            'Mikrofon-Empfindlichkeit',
+            '×${r.micSensitivity.toStringAsFixed(2)}',
+            r.micSensitivity,
+            0.5,
+            2.0,
+            r.setMicSensitivity,
+            r.saveSettings,
+          ),
+          _small('Bei leiser Stimme oder größerem Mikrofonabstand erhöhen.'),
+          _slider(
+            'Lautstärke',
+            '${(r.volume * 100).round()} %',
+            r.volume,
+            0,
+            1,
+            r.setVolume,
+            r.saveSettings,
+          ),
+        ];
+
+      // ---- Kasten 3: Roger-Beep & Zusatzfunktionen ----
+      case _SettingsSection.extras:
+        return [
+          _heading('Roger-Beep'),
+          for (var mode = 0; mode < _rogerBeepModes.length; mode++)
+            _radioRow(
+              label: _rogerBeepModes[mode],
+              selected: r.beepMode == mode,
+              onTap: () => r.setBeepMode(mode),
+            ),
+
+          _heading('Zusatzfunktionen'),
+          _switchRow(
+            'NB/ANL',
+            'Störimpulse und Rauschen reduzieren.',
+            r.noiseBlanker,
+            (_) => r.toggleNb(),
+          ),
+          _switchRow(
+            'Echo',
+            'Leichtes Echo auf der eigenen Aussendung.',
+            r.echo,
+            (_) => r.toggleEcho(),
+          ),
+          _switchRow(
+            'Papagei-Modus',
+            'Eigene Aussendung lokal wiedergeben; wird nicht über Funk gesendet.',
+            r.parrot,
+            r.setParrot,
+          ),
+          _switchRow(
+            'Realistische Reichweite (~1 km)',
+            'Simuliert einen begrenzten Funk-Umkreis. Die Standortfreigabe wird separat eingestellt.',
+            r.realisticRange,
+            r.setRealisticRange,
+          ),
+        ];
+
+      // ---- Kasten 4: Live-Karte, Standort & CB-APRS (Windows) ----
+      case _SettingsSection.location:
+        return [
+          if (Platform.isWindows) ...[
+            _heading('Live-Karte & Standort'),
+            _switchRow(
+              'Standort freigeben',
+              'Überträgt Standort, Rufzeichen und aktiven Kanal in MQTT-Steuerpaketen an den Broker und andere verbundene Stationen.',
+              r.shareLocation,
+              r.setShareLocation,
+            ),
+            if (r.shareLocation) ...[
+              _radioRow(
+                label: 'Ungefährer Standort (ca. 1 km)',
+                selected: !r.preciseLocation,
+                onTap: () => r.setPreciseLocation(false),
+              ),
+              _radioRow(
+                label: 'Genauer Standort',
+                selected: r.preciseLocation,
+                onTap: () => r.setPreciseLocation(true),
+              ),
+              _small(r.locationStatus),
+            ],
+            _aprsRow(r),
+            _small(
+              'Ohne Freigabe werden keine Koordinaten übertragen. '
+              'Die Live-Karte zeigt Stationen mit aktiver Standortfreigabe. '
+              'Die aktuelle MQTT-Verbindung ist unverschlüsselt.',
+            ),
+          ],
+        ];
+
+      // ---- Kasten 5: Gateway ----
+      case _SettingsSection.gateway:
+        return [
+          _small(
+            'Verbindet ein echtes CB-Funkgerät mit der App: Was auf dem Funk '
+            'gesprochen wird, hören alle in der App – und umgekehrt.',
+            color: CbColors.text,
+          ),
+          const SizedBox(height: 6),
+          OutlinedButton(
+            onPressed: _showGuide,
+            style: OutlinedButton.styleFrom(
+              foregroundColor: _lilac,
+              minimumSize: const Size.fromHeight(50),
+              side: const BorderSide(color: CbColors.textDim),
+              shape: const StadiumBorder(),
+            ),
+            child: const Text(
+              '📖 Anleitungen für Anfänger',
+              style: TextStyle(fontSize: 16),
+            ),
+          ),
+          const SizedBox(height: 6),
+          _switchRow(
+            'Gateway einschalten',
+            'Nur Kanal $channels (41/61/71/80 nur FM)',
+            r.gatewayEnabled,
+            (v) {
+              final ok = r.setGatewayEnabled(v);
+              setState(
+                () => _gwHint = ok
+                    ? null
+                    : 'Auf Kanal ${r.channel} (${r.modulation.label}) ist der '
+                          'Gateway nicht erlaubt. Wähle einen der genannten Kanäle, '
+                          'bei 41/61/71/80 mit FM.',
+              );
+            },
+          ),
+          if (_gwHint != null) _small(_gwHint!, color: CbColors.accentRed),
+          const SizedBox(height: 8),
+          const Text('Anschlussart', style: TextStyle(fontSize: 16)),
+          const SizedBox(height: 4),
+          for (final m in GatewayMode.values)
+            _radioRow(
+              label: m.label,
+              selected: r.gatewayMode == m,
+              onTap: () => r.setGatewayMode(m),
+              onHelp: () => _showHelp(m),
+            ),
+
+          ..._gatewayTuning(r),
+        ];
+
+      // ---- Kasten 6: Sendetaste, Mikrofon & Geraetetasten ----
+      case _SettingsSection.keys:
+        return [
+          _heading('Sendetaste & Mikrofon'),
+          _keyRow(r, KeyAction.ptt, 'Angelernte Taste'),
+          _switchRow(
+            'Umschalten statt Halten',
+            'Einmal drücken = senden, nochmal = hören. Praktisch für Bluetooth-Knöpfe.',
+            r.toggleInsteadOfHold,
+            r.setToggleInsteadOfHold,
+          ),
+          _switchRow(
+            'Headset-/Bluetooth-Taste sendet',
+            'Taste am Kabel-Headset oder Bluetooth-PTT-Knopf.',
+            r.headsetButtonPtt,
+            r.setHeadsetButtonPtt,
+          ),
+          _switchRow(
+            'Leiser-Taste sendet',
+            'Lautstärke-runter als PTT (nicht bei Funkgeräten mit Lautstärkeknopf).',
+            r.volumeDownPtt,
+            r.setVolumeDownPtt,
+          ),
+          _switchRow(
+            'Externes Mikrofon bevorzugen',
+            'Aktuell: ${r.micLabel}',
+            r.preferExternalMic,
+            r.setPreferExternalMic,
+          ),
+          _small(
+            'Zello-/PoC-Funkgeräte (Inrico, Runbo, Sonim, …): die automatische '
+            'Erkennung über das PTT-Signal folgt mit der Android-Anbindung.',
+          ),
+
+          // ---- Tasten ----
+          _heading('Tasten (Funkgeräte ohne Touch)'),
+          _small(
+            'Standard am PC: Pfeil ↑↓ Kanal · Pfeil ←→ Squelch (oder Lautstärke, '
+            'siehe „Regler wechseln“) · Enter Betriebsart · * Suchlauf · # Kanal 9. '
+            'Angelernte Tasten haben Vorrang.',
+            color: CbColors.text,
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Eigene Tasten anlernen (P1, P2, Seitentasten …):',
+            style: TextStyle(fontSize: 16),
+          ),
+          const SizedBox(height: 4),
+          for (final a in KeyAction.values)
+            if (a != KeyAction.ptt) _keyRow(r, a, a.label),
+        ];
+
+      // ---- Zello (Windows) ----
+      case _SettingsSection.zello:
+        return [
+          if (Platform.isWindows)
+            ListenableBuilder(
+              listenable: r.zello,
+              builder: (context, _) => _zelloContent(r),
+            ),
+        ];
+
+      // ---- System (nur Android) ----
+      case _SettingsSection.system:
+        return [
+          if (r.isAndroid) ...[
+            _heading('System'),
+            _small(
+              'Hintergrunddienst: ${!r.systemStatusLoaded
+                  ? 'Status wird geprüft'
+                  : r.backgroundServiceRunning
+                  ? 'Aktiv'
+                  : 'Inaktiv'}',
+              color: r.backgroundServiceRunning
+                  ? CbColors.online
+                  : CbColors.text,
+            ),
+            _small(
+              'Akkuoptimierung: ${!r.systemStatusLoaded
+                  ? 'Status wird geprüft'
+                  : r.batteryOptimizationIgnored
+                  ? 'Für CB-Funk deaktiviert'
+                  : 'Aktiv; Android kann Hintergrundaktivität begrenzen'}',
+              color: !r.systemStatusLoaded || r.batteryOptimizationIgnored
+                  ? CbColors.textDim
+                  : CbColors.accentRed,
+            ),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: OutlinedButton.icon(
+                onPressed: r.openBatteryOptimizationSettings,
+                icon: const Icon(Icons.battery_saver_outlined, size: 18),
+                label: const Text('Akku-Einstellungen öffnen'),
+              ),
+            ),
+          ],
+        ];
+    }
+  }
+
+  // ---------- Zello ----------
+  static String _zelloSummary(ZelloService zello) {
+    if (!zello.enabled) return 'Aus';
+    return zello.activity == null
+        ? zello.status
+        : '${zello.status} · ${zello.activity}';
+  }
+
+  Color _zelloColor(ZelloState state) => switch (state) {
+    ZelloState.off => CbColors.textDim,
+    ZelloState.connecting => _amber,
+    ZelloState.connected => CbColors.online,
+    ZelloState.failed => CbColors.accentRed,
+  };
+
+  Widget _zelloField(
+    String label,
+    TextEditingController controller,
+    void Function(String value) onChanged, {
+    String? hint,
+    bool secret = false,
+    bool revealed = false,
+    VoidCallback? onReveal,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: TextField(
+      controller: controller,
+      autocorrect: false,
+      enableSuggestions: !secret,
+      obscureText: secret && !revealed,
+      onChanged: onChanged,
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        hintStyle: const TextStyle(color: CbColors.textDim),
+        isDense: true,
+        floatingLabelBehavior: FloatingLabelBehavior.always,
+        suffixIcon: secret
+            ? IconButton(
+                tooltip: revealed ? 'Verbergen' : 'Anzeigen',
+                icon: Icon(
+                  revealed ? Icons.visibility_off : Icons.visibility,
+                  size: 20,
+                  color: CbColors.textDim,
+                ),
+                onPressed: onReveal,
+              )
+            : null,
+      ),
+    ),
+  );
+
+  Widget _zelloContent(RadioController r) {
+    final zello = r.zello;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _switchRow(
+          'Zello-Verbindung',
+          'Verbindet den Zello-Kanal mit dem aktuellen CB-Kanal '
+              '(Kanal ${r.channel}).',
+          zello.enabled,
+          zello.setEnabled,
+        ),
+        Row(
+          children: [
+            Container(
+              width: 10,
+              height: 10,
+              decoration: BoxDecoration(
+                color: _zelloColor(
+                  zello.enabled ? zello.state : ZelloState.off,
+                ),
+                shape: BoxShape.circle,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                zello.enabled ? zello.status : 'Aus',
+                style: const TextStyle(fontSize: 14, height: 1.3),
+              ),
+            ),
+            if (zello.enabled)
+              TextButton(
+                onPressed: zello.reconnect,
+                child: const Text(
+                  'Neu verbinden',
+                  style: TextStyle(color: _lilac),
+                ),
+              ),
+          ],
+        ),
+        if (zello.enabled && zello.activity != null)
+          Padding(
+            padding: const EdgeInsets.only(left: 18, top: 2),
+            child: Text(
+              zello.activity!,
+              style: const TextStyle(fontSize: 13, color: _amber),
+            ),
+          ),
+        _heading('Zugangsdaten'),
+        _zelloField(
+          'Serveradresse',
+          _zelloServer,
+          (v) => zello.updateSettings(server: v),
+          hint: 'wss://zello.io/ws',
+        ),
+        _zelloField(
+          'Benutzername',
+          _zelloUser,
+          (v) => zello.updateSettings(username: v),
+          hint: 'Zello-Benutzername',
+        ),
+        _zelloField(
+          'Passwort',
+          _zelloPassword,
+          (v) => zello.updateSettings(password: v),
+          secret: true,
+          revealed: _showZelloPassword,
+          onReveal: () =>
+              setState(() => _showZelloPassword = !_showZelloPassword),
+        ),
+        _zelloField(
+          'Kanalname',
+          _zelloChannel,
+          (v) => zello.updateSettings(channelName: v),
+          hint: 'Name des Zello-Kanals',
+        ),
+        _heading('Audio'),
+        _small(
+          'Was im Zello-Kanal gesprochen wird, hören alle Stationen auf dem '
+          'aktuellen CB-Kanal (auch über ein angeschlossenes Gateway). '
+          'Sprache auf dem CB-Kanal – auch deine eigene Sendung – geht an '
+          'Zello. Während jemand auf Zello spricht, wird nichts an Zello '
+          'gesendet (wie beim Funk immer nur einer).',
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final r = context.watch<RadioController>();
     final h = MediaQuery.sizeOf(context).height;
     final dialogMaxHeight = (h - 60).clamp(0.0, h).toDouble();
-
-    final channels = CbChannels.gatewayChannels.join(', ');
+    final section = _section;
 
     return Dialog(
       backgroundColor: const Color(0xFF26282C),
@@ -620,308 +1275,55 @@ class _SettingsDialogState extends State<_SettingsDialog> {
       ),
       insetPadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 30),
       child: ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: 480, maxHeight: dialogMaxHeight),
+        constraints: BoxConstraints(maxWidth: 520, maxHeight: dialogMaxHeight),
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 22, 24, 10),
+          padding: const EdgeInsets.fromLTRB(22, 18, 22, 10),
           child: Column(
             children: [
-              const Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
+                  if (section != null) ...[
+                    IconButton(
+                      tooltip: 'Zurück zur Übersicht',
+                      onPressed: () => _open(null),
+                      icon: const Icon(Icons.arrow_back, color: _lilac),
+                    ),
+                    const SizedBox(width: 2),
+                    _badge(section.icon, size: 34),
+                    const SizedBox(width: 10),
+                  ],
                   Expanded(
                     child: Text(
-                      'Einstellungen',
-                      style: TextStyle(fontSize: 28),
+                      section?.title ?? 'Einstellungen',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: section == null ? 28 : 20),
                     ),
                   ),
-                  Text(
+                  const Text(
                     'v${AppConfig.appVersion}',
                     style: TextStyle(color: CbColors.textDim, fontSize: 14),
                   ),
                 ],
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 10),
+              // Rufzeichen und Kanal-Info: immer ganz oben sichtbar
+              _stationPanel(r),
+              const SizedBox(height: 4),
               _hint('▲ Nach oben scrollen ▲', _up, () {
                 _scrollTo(0);
               }),
               Expanded(
                 child: ListView(
+                  key: ValueKey(section),
                   controller: _sc,
                   padding: EdgeInsets.zero,
                   children: [
-                    // ---- Funkgerät, Kanal und Audio ----
-                    _heading('Kanäle & Rufname'),
-                    _small(
-                      'CB-Funk-Kanäle 1–80. Kanal 9 ist der Notrufkanal.',
-                      color: CbColors.text,
-                    ),
-                    const SizedBox(height: 4),
-                    TextField(
-                      controller: _callSignController,
-                      textCapitalization: TextCapitalization.characters,
-                      autocorrect: false,
-                      maxLength: 12,
-                      onChanged: r.setCallSign,
-                      decoration: const InputDecoration(
-                        labelText: 'Rufzeichen',
-                        hintText: 'z. B. DO5VH / 13CT5',
-                        counterText: '',
-                      ),
-                    ),
-
-                    _heading('Audio & Schieberegler'),
-                    _slider(
-                      'Sendepegel (Modulation)',
-                      '${(r.txLevel * 100).round()} % · +${(r.txLevel * 14).round()} dB',
-                      r.txLevel,
-                      0,
-                      1,
-                      r.setTxLevel,
-                      r.saveSettings,
-                    ),
-                    _small('Standard: 50 % / +7 dB.'),
-                    _slider(
-                      'Mikrofon-Empfindlichkeit',
-                      '×${r.micSensitivity.toStringAsFixed(2)}',
-                      r.micSensitivity,
-                      0.5,
-                      2.0,
-                      r.setMicSensitivity,
-                      r.saveSettings,
-                    ),
-                    _small(
-                      'Bei leiser Stimme oder größerem Mikrofonabstand erhöhen.',
-                    ),
-                    _slider(
-                      'Lautstärke',
-                      '${(r.volume * 100).round()} %',
-                      r.volume,
-                      0,
-                      1,
-                      r.setVolume,
-                      r.saveSettings,
-                    ),
-
-                    _heading('Roger-Beep'),
-                    for (var mode = 0; mode < _rogerBeepModes.length; mode++)
-                      _radioRow(
-                        label: _rogerBeepModes[mode],
-                        selected: r.beepMode == mode,
-                        onTap: () => r.setBeepMode(mode),
-                      ),
-
-                    _heading('Zusatzfunktionen'),
-                    _switchRow(
-                      'NB/ANL',
-                      'Störimpulse und Rauschen reduzieren.',
-                      r.noiseBlanker,
-                      (_) => r.toggleNb(),
-                    ),
-                    _switchRow(
-                      'Echo',
-                      'Leichtes Echo auf der eigenen Aussendung.',
-                      r.echo,
-                      (_) => r.toggleEcho(),
-                    ),
-                    _switchRow(
-                      'Papagei-Modus',
-                      'Eigene Aussendung lokal wiedergeben; wird nicht über Funk gesendet.',
-                      r.parrot,
-                      r.setParrot,
-                    ),
-                    _switchRow(
-                      'Realistische Reichweite (~1 km)',
-                      'Simuliert einen begrenzten Funk-Umkreis. Die Standortfreigabe wird separat eingestellt.',
-                      r.realisticRange,
-                      r.setRealisticRange,
-                    ),
-
-                    if (Platform.isWindows) ...[
-                      _heading('Live-Karte & Standort'),
-                      _switchRow(
-                        'Standort freigeben',
-                        'Überträgt Standort, Rufzeichen und aktiven Kanal in MQTT-Steuerpaketen an den Broker und andere verbundene Stationen.',
-                        r.shareLocation,
-                        r.setShareLocation,
-                      ),
-                      if (r.shareLocation) ...[
-                        _radioRow(
-                          label: 'Ungefährer Standort (ca. 1 km)',
-                          selected: !r.preciseLocation,
-                          onTap: () => r.setPreciseLocation(false),
-                        ),
-                        _radioRow(
-                          label: 'Genauer Standort',
-                          selected: r.preciseLocation,
-                          onTap: () => r.setPreciseLocation(true),
-                        ),
-                        _small(r.locationStatus),
-                      ],
-                      _aprsRow(r),
-                      _small(
-                        'Ohne Freigabe werden keine Koordinaten übertragen. '
-                        'Die Live-Karte zeigt Stationen mit aktiver Standortfreigabe. '
-                        'Die aktuelle MQTT-Verbindung ist unverschlüsselt.',
-                      ),
-                    ],
-
-                    // ---- Gateway ----
-                    const Text(
-                      'Gateway – echtes CB-Funkgerät',
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    _small(
-                      'Verbindet ein echtes CB-Funkgerät mit der App: Was auf dem Funk '
-                      'gesprochen wird, hören alle in der App – und umgekehrt.',
-                      color: CbColors.text,
-                    ),
-                    const SizedBox(height: 6),
-                    OutlinedButton(
-                      onPressed: _showGuide,
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: _lilac,
-                        minimumSize: const Size.fromHeight(50),
-                        side: const BorderSide(color: CbColors.textDim),
-                        shape: const StadiumBorder(),
-                      ),
-                      child: const Text(
-                        '📖 Anleitungen für Anfänger',
-                        style: TextStyle(fontSize: 16),
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    _switchRow(
-                      'Gateway einschalten',
-                      'Nur Kanal $channels (41/61/71/80 nur FM)',
-                      r.gatewayEnabled,
-                      (v) {
-                        final ok = r.setGatewayEnabled(v);
-                        setState(
-                          () => _gwHint = ok
-                              ? null
-                              : 'Auf Kanal ${r.channel} (${r.modulation.label}) ist der '
-                                    'Gateway nicht erlaubt. Wähle einen der genannten Kanäle, '
-                                    'bei 41/61/71/80 mit FM.',
-                        );
-                      },
-                    ),
-                    if (_gwHint != null)
-                      _small(_gwHint!, color: CbColors.accentRed),
-                    const SizedBox(height: 8),
-                    const Text('Anschlussart', style: TextStyle(fontSize: 16)),
-                    const SizedBox(height: 4),
-                    for (final m in GatewayMode.values)
-                      _radioRow(
-                        label: m.label,
-                        selected: r.gatewayMode == m,
-                        onTap: () => r.setGatewayMode(m),
-                        onHelp: () => _showHelp(m),
-                      ),
-
-                    ..._gatewayTuning(r),
-
-                    // ---- Sendetaste & Mikrofon ----
-                    _heading('Sendetaste & Mikrofon'),
-                    _keyRow(r, KeyAction.ptt, 'Angelernte Taste'),
-                    _switchRow(
-                      'Umschalten statt Halten',
-                      'Einmal drücken = senden, nochmal = hören. Praktisch für Bluetooth-Knöpfe.',
-                      r.toggleInsteadOfHold,
-                      r.setToggleInsteadOfHold,
-                    ),
-                    _switchRow(
-                      'Headset-/Bluetooth-Taste sendet',
-                      'Taste am Kabel-Headset oder Bluetooth-PTT-Knopf.',
-                      r.headsetButtonPtt,
-                      r.setHeadsetButtonPtt,
-                    ),
-                    _switchRow(
-                      'Leiser-Taste sendet',
-                      'Lautstärke-runter als PTT (nicht bei Funkgeräten mit Lautstärkeknopf).',
-                      r.volumeDownPtt,
-                      r.setVolumeDownPtt,
-                    ),
-                    _switchRow(
-                      'Externes Mikrofon bevorzugen',
-                      'Aktuell: ${r.micLabel}',
-                      r.preferExternalMic,
-                      r.setPreferExternalMic,
-                    ),
-                    _small(
-                      'Zello-/PoC-Funkgeräte (Inrico, Runbo, Sonim, …): die automatische '
-                      'Erkennung über das PTT-Signal folgt mit der Android-Anbindung.',
-                    ),
-
-                    // ---- Tasten ----
-                    _heading('Tasten (Funkgeräte ohne Touch)'),
-                    _small(
-                      'Standard am PC: Pfeil ↑↓ Kanal · Pfeil ←→ Squelch (oder Lautstärke, '
-                      'siehe „Regler wechseln“) · Enter Betriebsart · * Suchlauf · # Kanal 9. '
-                      'Angelernte Tasten haben Vorrang.',
-                      color: CbColors.text,
-                    ),
-                    const SizedBox(height: 4),
-                    const Text(
-                      'Eigene Tasten anlernen (P1, P2, Seitentasten …):',
-                      style: TextStyle(fontSize: 16),
-                    ),
-                    const SizedBox(height: 4),
-                    for (final a in KeyAction.values)
-                      if (a != KeyAction.ptt) _keyRow(r, a, a.label),
-
-                    // ---- Antenne ----
-                    _heading('Antenne'),
-                    _small(
-                      'Wirkt sofort auf den Signalpegel, der über den Server gesendet '
-                      'und von dir empfangen wird.',
-                    ),
-                    for (final a in Antenna.values)
-                      _radioRow(
-                        label: a.title,
-                        selected: r.antenna == a,
-                        onTap: () => r.setAntenna(a),
-                      ),
-
-                    if (r.isAndroid) ...[
-                      _heading('System'),
-                      _small(
-                        'Hintergrunddienst: ${!r.systemStatusLoaded
-                            ? 'Status wird geprüft'
-                            : r.backgroundServiceRunning
-                            ? 'Aktiv'
-                            : 'Inaktiv'}',
-                        color: r.backgroundServiceRunning
-                            ? CbColors.online
-                            : CbColors.text,
-                      ),
-                      _small(
-                        'Akkuoptimierung: ${!r.systemStatusLoaded
-                            ? 'Status wird geprüft'
-                            : r.batteryOptimizationIgnored
-                            ? 'Für CB-Funk deaktiviert'
-                            : 'Aktiv; Android kann Hintergrundaktivität begrenzen'}',
-                        color:
-                            !r.systemStatusLoaded ||
-                                r.batteryOptimizationIgnored
-                            ? CbColors.textDim
-                            : CbColors.accentRed,
-                      ),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: OutlinedButton.icon(
-                          onPressed: r.openBatteryOptimizationSettings,
-                          icon: const Icon(
-                            Icons.battery_saver_outlined,
-                            size: 18,
-                          ),
-                          label: const Text('Akku-Einstellungen öffnen'),
-                        ),
-                      ),
-                    ],
+                    if (section == null)
+                      ..._overview(r)
+                    else
+                      ..._sectionContent(r, section),
                     const SizedBox(height: 8),
                   ],
                 ),
@@ -929,19 +1331,30 @@ class _SettingsDialogState extends State<_SettingsDialog> {
               _hint('▼ Mehr Einstellungen unten ▼', _down, () {
                 if (_sc.hasClients) _scrollTo(_sc.position.maxScrollExtent);
               }),
-              Align(
-                alignment: Alignment.centerRight,
-                child: TextButton(
-                  onPressed: () => Navigator.pop(context),
-                  child: const Text(
-                    'Fertig',
-                    style: TextStyle(
-                      color: _lilac,
-                      fontSize: 17,
-                      fontWeight: FontWeight.w600,
+              Row(
+                children: [
+                  if (section != null)
+                    TextButton.icon(
+                      onPressed: () => _open(null),
+                      icon: const Icon(Icons.arrow_back, color: _lilac),
+                      label: const Text(
+                        'Zurück',
+                        style: TextStyle(color: _lilac, fontSize: 16),
+                      ),
+                    ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text(
+                      'Fertig',
+                      style: TextStyle(
+                        color: _lilac,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
-                ),
+                ],
               ),
             ],
           ),
@@ -949,6 +1362,22 @@ class _SettingsDialogState extends State<_SettingsDialog> {
       ),
     );
   }
+}
+
+/// Bereiche (Kaesten) des Einstellungsmenues
+enum _SettingsSection {
+  station('Rufzeichen & Kanäle', Icons.person_pin_circle_outlined),
+  audio('Audio & Schieberegler', Icons.tune),
+  extras('Roger-Beep & Zusatzfunktionen', Icons.graphic_eq),
+  location('Live-Karte, Standort & CB-APRS', Icons.map_outlined),
+  gateway('Gateway – echtes CB-Funkgerät', Icons.settings_input_antenna),
+  keys('Sendetaste, Mikrofon & Gerätetasten', Icons.keyboard_alt_outlined),
+  zello('Zello', Icons.record_voice_over_outlined),
+  system('System', Icons.battery_saver_outlined);
+
+  const _SettingsSection(this.title, this.icon);
+  final String title;
+  final IconData icon;
 }
 
 /// Auswahlliste (Dropdown) mit Neu-Laden-Knopf

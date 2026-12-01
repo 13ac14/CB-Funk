@@ -18,6 +18,8 @@ import '../models/enums.dart';
 import '../models/key_action.dart';
 import '../services/app_logger.dart';
 import '../services/aprs/aprs_service.dart';
+import '../services/zello/radio_zello_link.dart';
+import '../services/zello/zello_service.dart';
 import '../services/mqtt_service.dart';
 import 'key_bindings.dart';
 
@@ -174,6 +176,13 @@ class RadioController extends ChangeNotifier
 
   /// CB-APRS (Windows): Opt-in in den Standort-Einstellungen
   bool aprsEnabled = false;
+
+  /// Zello-Bruecke (Windows): eigene Einstellungen, siehe ZelloService
+  late final ZelloService zello = ZelloService(
+    RadioZelloLink(this),
+    version: AppConfig.appVersion,
+  );
+
   late final AprsService aprs = AprsService(
     softwareVersion: AppConfig.appVersion,
   )..commentBuilder = _aprsComment;
@@ -548,6 +557,7 @@ class RadioController extends ChangeNotifier
       if (Platform.isWindows) unawaited(_applyGatewayOutputDevice());
       if (shareLocation) _startLocationUpdates();
       _applyAprs();
+      if (Platform.isWindows) unawaited(zello.load());
       if (gatewayEnabled) _queueGateway();
     } catch (e, st) {
       AppLogger.error(
@@ -1536,6 +1546,7 @@ class RadioController extends ChangeNotifier
     _digitalSamples.close();
     mqtt.removeListener(notifyListeners);
     aprs.dispose();
+    zello.dispose();
     sMeterListenable.dispose();
     AppLogger.close();
     super.dispose();

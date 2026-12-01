@@ -7,7 +7,10 @@ if not exist windows\runner (
 )
 copy /Y assets\icons\app_icon.ico windows\runner\resources\app_icon.ico
 call flutter pub get || exit /b 1
-call flutter build windows --release || exit /b 1
+REM Zello-Zugang (Issuer + Private Key) nur lokal aus secrets\zello.json, nie im Git
+set ZELLO_DEFINES=
+if exist secrets\zello.json set ZELLO_DEFINES=--dart-define-from-file=secrets\zello.json
+call flutter build windows --release %ZELLO_DEFINES% || exit /b 1
 
 REM Version aus pubspec.yaml lesen (z. B. "version: 1.3.0+30" -> 1.3.0)
 for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Select-String -Path pubspec.yaml -Pattern '^version:\s*([0-9.]+)').Matches[0].Groups[1].Value"`) do set APPVER=%%v
