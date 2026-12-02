@@ -28,9 +28,10 @@ class PacketRadioModem {
     required String to,
     required String text,
   }) {
+    // AX.25 v2.0, UI-Rahmen als Befehl: Ziel C=1, Absender C=0
     final bytes = <int>[
-      ..._address(to, last: false),
-      ..._address(from, last: true),
+      ..._address(to, last: false, command: true),
+      ..._address(from, last: true, command: false),
       0x03,
       0xf0,
       ...utf8.encode(text),
@@ -42,14 +43,23 @@ class PacketRadioModem {
     return Uint8List.fromList(bytes);
   }
 
+  /// Standard-Vorlauf (Flags vor dem Rahmen), damit Funkgeraet bzw. VOX
+  /// sicher auf Senden sind und der Empfaenger einrastet.
+  static const Duration defaultLeadIn = Duration(milliseconds: 300);
+
+  /// Anzahl der Vorlauf-Flags fuer [leadIn] (mindestens eines)
+  static int leadInFlags(Duration leadIn) =>
+      math.max(1, (leadIn.inMicroseconds * baud / 1000000 / 8).ceil());
+
   static Int16List modulate({
     required String from,
     required String to,
     required String text,
+    Duration leadIn = defaultLeadIn,
   }) {
     final frame = encodeFrame(from: from, to: to, text: text);
     final bits = <bool>[];
-    for (var i = 0; i < 20; i++) {
+    for (var i = 0; i < leadInFlags(leadIn); i++) {
       _appendByteBits(bits, _flag);
     }
     var ones = 0;
@@ -92,7 +102,37 @@ class PacketRadioModem {
     return pcm;
   }
 
-  static PacketRadioMessage? decodePcm(Int16List samples) {
+  /// Fuer Audio von Funkgeraet/Soundkarte: gleicht unterschiedliche
+  /// Lautstaerke der beiden Toene (Deemphasis, "Twist") aus; versucht danach
+  /// auch die unveraenderte Auswertung.
+  static PacketRadioMessage? decodePcmNormalized(Int16List samples) =>
+      decodePcm(samples, normalizeTones: true) ?? decodePcm(samples);
+
+  static PacketRadioMessage? decodePcm(
+    Int16List samples, {
+    bool normalizeTones = false,
+  }) {
+    var markGain = 1.0;
+    var spaceGain = 1.0;
+    if (normalizeTones) {
+      // Mittlere Amplitude beider Toene ueber das ganze Signal
+      var markSum = 0.0, spaceSum = 0.0;
+      var windows = 0;
+      const step = sampleRate ~/ baud;
+      for (var start = 0; start + step <= samples.length; start += step) {
+        markSum += math.sqrt(
+          _toneEnergy(samples, start, start + step, _markHz),
+        );
+        spaceSum += math.sqrt(
+          _toneEnergy(samples, start, start + step, _spaceHz),
+        );
+        windows++;
+      }
+      if (windows > 0 && markSum > 0 && spaceSum > 0) {
+        markGain = windows / markSum;
+        spaceGain = windows / spaceSum;
+      }
+    }
     for (var offset = 0; offset < 7; offset++) {
       final bits = <bool>[];
       var previousTone = _markHz;
@@ -106,7 +146,11 @@ class PacketRadioModem {
         if (end - start < 5) break;
         final mark = _toneEnergy(samples, start, end, _markHz);
         final space = _toneEnergy(samples, start, end, _spaceHz);
-        final tone = mark >= space ? _markHz : _spaceHz;
+        final tone = normalizeTones
+            ? (math.sqrt(mark) * markGain >= math.sqrt(space) * spaceGain
+                  ? _markHz
+                  : _spaceHz)
+            : (mark >= space ? _markHz : _spaceHz);
         bits.add(tone == previousTone);
         previousTone = tone;
         position += sampleRate / baud;
@@ -189,21 +233,41 @@ class PacketRadioModem {
     );
   }
 
-  static List<int> _address(String call, {required bool last}) {
-    final normalized = call.trim().toUpperCase();
-    if (!RegExp(r'^[A-Z0-9]{1,6}$').hasMatch(normalized)) {
+  /// Zerlegt ein Rufzeichen mit optionaler SSID ("DH9YAP-2") in
+  /// Grundrufzeichen (1-6 Buchstaben/Ziffern) und SSID (0-15).
+  /// null, wenn es fuer AX.25 nicht gueltig ist.
+  static (String, int)? parseCallSign(String call) {
+    final match = RegExp(
+      r'^([A-Z0-9]{1,6})(?:-(\d{1,2}))?$',
+    ).firstMatch(call.trim().toUpperCase());
+    if (match == null) return null;
+    final ssid = match.group(2) == null ? 0 : int.parse(match.group(2)!);
+    if (ssid > 15) return null;
+    return (match.group(1)!, ssid);
+  }
+
+  /// AX.25-Adressfeld: 6 Zeichen (je um 1 Bit nach links), dann das
+  /// SSID-Byte C R R S S S S E (C = Befehl/Antwort, R = 1, E = letzte Adresse).
+  static List<int> _address(
+    String call, {
+    required bool last,
+    required bool command,
+  }) {
+    final parsed = parseCallSign(call);
+    if (parsed == null) {
       throw ArgumentError.value(
         call,
         'callsign',
-        'Must be 1-6 letters or digits',
+        'Rufzeichen für Packet Radio: 1–6 Buchstaben/Ziffern, '
+            'optional mit SSID -0 bis -15 (z. B. DH9YAP-2)',
       );
     }
-    final address = <int>[
+    final (base, ssid) = parsed;
+    return <int>[
       for (var i = 0; i < 6; i++)
-        (i < normalized.length ? normalized.codeUnitAt(i) : 0x20) << 1,
-      0x60 | (last ? 1 : 0),
+        (i < base.length ? base.codeUnitAt(i) : 0x20) << 1,
+      (command ? 0x80 : 0) | 0x60 | (ssid << 1) | (last ? 1 : 0),
     ];
-    return address;
   }
 
   static String? _decodeAddress(List<int> bytes, int start) {
@@ -215,7 +279,9 @@ class PacketRadioModem {
           .map((byte) => byte >> 1)
           .where((char) => char != 0x20),
     );
-    return call.isEmpty ? null : call;
+    if (call.isEmpty) return null;
+    final ssid = (bytes[start + 6] >> 1) & 0x0f;
+    return ssid == 0 ? call : '$call-$ssid';
   }
 
   static int _fcs(List<int> bytes) => (~_crc(bytes)) & 0xffff;

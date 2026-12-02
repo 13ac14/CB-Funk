@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_soloud/flutter_soloud.dart';
 import 'package:record/record.dart';
 
@@ -124,6 +125,34 @@ class AudioEngine {
   int _rxAntDb = 0;
   int _rxMod = 0;
   bool _primed = false;
+
+  /// Digital (SSTV/Packet): erst abspielen, wenn so viel gepuffert ist
+  /// (0,6 s), damit Netzschwankungen keine Tonluecken erzeugen. Externe
+  /// Decoder (SSTV-App, Direwolf) brauchen ein lueckenloses Signal.
+  static const int digitalPrebufferSamples = _rate * 6 ~/ 10;
+
+  /// Kommen so lange keine Pakete, ist die (kurze) Sendung komplett: dann
+  /// auch mit weniger Puffer starten.
+  static const Duration _digitalIdleStart = Duration(milliseconds: 150);
+
+  /// Obergrenze des Digital-Puffers (3 s)
+  static const int _digitalCap = _rate * 3;
+  bool _digitalPlaying = false;
+
+  /// Nur fuer Tests: jedes ausgegebene 20-ms-Frame
+  @visibleForTesting
+  void Function(Int16List frame)? debugOutput;
+
+  @visibleForTesting
+  void debugReceive(Uint8List data) => _onAudio(data);
+
+  @visibleForTesting
+  void debugTick() => _onTick();
+
+  /// Digital-Puffer bereit zum Abspielen (genug Vorlauf oder Sendung zu Ende)
+  bool _digitalReady(DateTime now) =>
+      _fifo.length >= digitalPrebufferSamples ||
+      (_fifo.isNotEmpty && now.difference(_lastRx) > _digitalIdleStart);
   int _underruns = 0;
   int _tailTicks = 0;
   bool _lastOpen = false;
@@ -643,6 +672,7 @@ class AudioEngine {
   }
 
   void _feed(Int16List samples) {
+    debugOutput?.call(samples);
     final o = _out;
     if (o == null) return;
     try {
@@ -672,6 +702,7 @@ class AudioEngine {
     _fifo.clear();
     _talker = null;
     _primed = false;
+    _digitalPlaying = false;
     _underruns = 0;
     _tailTicks = 0;
     _resetAmFilter();
@@ -788,13 +819,13 @@ class AudioEngine {
     if (_talker != packet.sender || _rxMod != packet.modulation) {
       _fifo.clear();
       _talker = packet.sender;
+      _digitalPlaying = false;
     }
     _rxMod = packet.modulation;
     _rxAntDb = packet.antennaDb;
     _lastRx = DateTime.now();
     _fifo.addAll(samples);
-    final cap = (_rate * 1.5).round();
-    while (_fifo.length > cap) {
+    while (_fifo.length > _digitalCap) {
       _fifo.removeFirst();
     }
   }
@@ -808,6 +839,7 @@ class AudioEngine {
     }
     _talker = null;
     _primed = false;
+    _digitalPlaying = false;
     _fifo.clear();
     _underruns = 0;
     if (_lastOpen) _tailTicks = 6;
@@ -1346,7 +1378,11 @@ class AudioEngine {
     }
     final hasTalker = _talker != null;
     final testing = _gwTestTicks > 0;
-    final primed = hasTalker && _fifo.length >= _frame * 3;
+    final primed =
+        hasTalker &&
+        (AudioPacket.isDigitalModulation(_rxMod)
+            ? _digitalReady(now)
+            : _fifo.length >= _frame * 3);
     final preFrames = (state.gwPreMs / 20).round();
     final postFrames = (state.gwPostMs / 20).round();
     final voxMode = ptt == null;
@@ -1436,7 +1472,10 @@ class AudioEngine {
   void _tickLocalDigitalRx(Int16List out) {
     final gain = state.volume;
     var peak = 0.0;
-    for (var i = 0; i < _frame && _fifo.isNotEmpty; i++) {
+    if (!_digitalPlaying && _digitalReady(DateTime.now())) {
+      _digitalPlaying = true;
+    }
+    for (var i = 0; _digitalPlaying && i < _frame && _fifo.isNotEmpty; i++) {
       final sample = (_fifo.removeFirst() * gain)
           .round()
           .clamp(-32768, 32767)
@@ -1599,13 +1638,13 @@ class AudioEngine {
       _fifo.clear();
       _talker = sender;
       _primed = false;
+      _digitalPlaying = false;
     }
     _rxMod = modulation;
     _rxAntDb = state.antennaDb;
     _lastRx = DateTime.now();
     _fifo.addAll(samples);
-    final cap = (_rate * 1.5).round();
-    while (_fifo.length > cap) {
+    while (_fifo.length > _digitalCap) {
       _fifo.removeFirst();
     }
   }

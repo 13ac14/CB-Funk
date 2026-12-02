@@ -126,15 +126,19 @@ class LcdDisplay extends StatelessWidget {
           ),
           if (defaultTargetPlatform == TargetPlatform.windows) ...[
             SizedBox(height: compact ? 2 : 5),
-            Text(
-              _speakerLabel,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: blue,
-                fontSize: compact ? 11 : 12,
-                fontWeight: FontWeight.w700,
-                letterSpacing: 0.4,
+            // Zello-Sprecher aendern sich unabhaengig vom Funkgeraet-Zustand
+            ListenableBuilder(
+              listenable: radio.zello,
+              builder: (context, _) => Text(
+                _speakerLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: blue,
+                  fontSize: compact ? 11 : 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.4,
+                ),
               ),
             ),
           ],
@@ -150,6 +154,8 @@ class LcdDisplay extends StatelessWidget {
     }
     final remote = radio.mqtt.activeTalkerCallSign;
     if (remote != null) return 'RX · $remote';
+    final zello = radio.zello.activeSpeaker;
+    if (zello != null) return 'RX · Zello · $zello';
     if (radio.audio.rxActive) return 'RX · Gegenstation';
     return 'Sprecher: —';
   }

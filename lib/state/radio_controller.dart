@@ -1335,6 +1335,11 @@ class RadioController extends ChangeNotifier
     mqtt.publishPtt(channel, true, antenna.db);
     _changed();
     var sequence = 0;
+    // Takt nach laufender Uhr statt aufsummierter Wartezeiten: jede Wartezeit
+    // dauert unter Windows etwas laenger, sonst kaeme das Signal langsamer
+    // als Echtzeit an und die Wiedergabe bekaeme Tonluecken.
+    final clock = Stopwatch()..start();
+    var sentSamples = 0;
     final iterator = StreamIterator<Int16List>(frames);
     try {
       while (token == _digitalTransmitToken) {
@@ -1361,11 +1366,9 @@ class RadioController extends ChangeNotifier
           samples: samples,
         );
         mqtt.publishAudio(packet.toBytes());
-        await Future<void>.delayed(
-          Duration(
-            milliseconds: (samples.length * 1000 / AppConfig.audioRate).round(),
-          ),
-        );
+        sentSamples += samples.length;
+        final wait = digitalSendDelay(sentSamples, clock.elapsed);
+        if (wait > Duration.zero) await Future<void>.delayed(wait);
       }
       if (token != _digitalTransmitToken) {
         throw StateError('Digitalsendung abgebrochen');
@@ -1381,6 +1384,18 @@ class RadioController extends ChangeNotifier
       }
     }
   }
+
+  /// Wartezeit bis zum naechsten Digital-Frame: Sendezeitpunkt folgt der
+  /// Uhr ([elapsed]), mit [lead] Vorsprung fuer den Empfangspuffer.
+  @visibleForTesting
+  static Duration digitalSendDelay(
+    int sentSamples,
+    Duration elapsed, {
+    Duration lead = const Duration(milliseconds: 200),
+  }) =>
+      Duration(microseconds: sentSamples * 1000000 ~/ AppConfig.audioRate) -
+      lead -
+      elapsed;
 
   void cancelDigitalTransmission() {
     if (!_digitalTransmitActive) return;

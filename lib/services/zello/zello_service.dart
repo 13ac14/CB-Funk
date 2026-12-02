@@ -116,6 +116,11 @@ class ZelloService extends ChangeNotifier {
   bool channelOnline = false;
   int usersOnline = 0;
 
+  /// Name des aktuellen Zello-Sprechers, solange seine Durchsage laeuft
+  /// (bis sie fertig in den CB-Kanal eingespeist ist), sonst null.
+  String? get activeSpeaker => _speaker;
+  String? _speaker;
+
   WebSocket? _socket;
   StreamSubscription<dynamic>? _socketSub;
   StreamSubscription<Uint8List>? _audioSub;
@@ -478,6 +483,7 @@ class ZelloService extends ChangeNotifier {
             decoder: OpusDecoder(8000),
           );
           activity = 'Empfange von ${json['from'] ?? 'Zello'}';
+          _speaker = '${json['from'] ?? 'Zello'}';
           _notify();
         } catch (error) {
           AppLogger.error('ZELLO', 'Opus-Decoder nicht verfügbar', error);
@@ -488,6 +494,7 @@ class ZelloService extends ChangeNotifier {
         final id = (json['stream_id'] as num?)?.toInt();
         final stream = _rxStreams.remove(id);
         stream?.decoder.close();
+        if (_rxStreams.isEmpty && _injectTimer == null) _clearSpeaker();
         if (_rxStreams.isEmpty && _cbTalker == null) {
           activity = null;
           _notify();
@@ -709,6 +716,13 @@ class ZelloService extends ChangeNotifier {
     _injectTimer = null;
     _injecting = false;
     _inject.clear();
+    if (_rxStreams.isEmpty) _clearSpeaker();
+  }
+
+  void _clearSpeaker() {
+    if (_speaker == null) return;
+    _speaker = null;
+    _notify();
   }
 
   // ---------------------------------------------------------------------------

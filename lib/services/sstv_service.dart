@@ -11,6 +11,8 @@ import '../audio/audio_packet.dart';
 import '../audio/mulaw.dart';
 import '../config/app_config.dart';
 import '../state/radio_controller.dart';
+import 'external_audio_port.dart';
+import 'sstv_audio_receiver.dart';
 import 'sstv_image_store.dart';
 import 'sstv_modem.dart';
 import 'sstv_overlay.dart';
@@ -23,6 +25,90 @@ class SstvService extends ChangeNotifier {
     _controlSubscription = radio.mqtt.ctlStream.listen(_onControl);
     _gatewaySubscription = radio.digitalPcmStream.listen(_onGatewayAudio);
     unawaited(_loadInitialRecent());
+    unawaited(audio.load());
+  }
+
+  /// Soundkarte fuer SSTV: RX-Eingang (Empfang) und TX-Ausgang (Senden)
+  final ExternalAudioPort audio = ExternalAudioPort('sstv');
+
+  late final SstvAudioReceiver _audioReceiver = SstvAudioReceiver(
+    onStart: _onExternalStart,
+    onSamples: _onExternalSamples,
+    onEnd: _onExternalEnd,
+    onUnknownVis: (code) {
+      status =
+          'RX: SSTV-Kopf erkannt, Modus nicht unterstützt '
+          '(VIS 0x${code.toRadixString(16).toUpperCase()})';
+      _notify();
+    },
+  );
+
+  /// Modus des gerade vom Audioeingang empfangenen Bildes (sonst null)
+  SstvMode? _externalMode;
+  bool _externalActive = false;
+
+  /// Empfangsmodus: vom Audioeingang erkannt (VIS) oder der gewaehlte
+  SstvMode get _rxMode => _externalMode ?? selectedMode;
+
+  /// RX am Audioeingang aktiv?
+  bool get rxListening => audio.rxActive;
+
+  /// RX am gewaehlten Audioeingang ein-/ausschalten
+  void toggleRx() {
+    if (audio.rxActive) {
+      _stopExternalRx();
+      status = 'RX aus';
+    } else if (audio.startRx(_onExternalAudio)) {
+      _audioReceiver.reset();
+      status = 'RX: warte auf SSTV-Signal · ${audio.inputName}';
+    } else {
+      status = 'RX: ${audio.error ?? 'Eingang nicht verfügbar'}';
+    }
+    _notify();
+  }
+
+  void _stopExternalRx() {
+    audio.stopRx();
+    _audioReceiver.reset();
+    if (_externalActive) {
+      _externalActive = false;
+      unawaited(_finishReceive());
+    }
+  }
+
+  void _onExternalAudio(Int16List block) {
+    // Waehrend eigener Sendung nicht empfangen (wie beim Funkgeraet)
+    if (!active || sending) {
+      _audioReceiver.reset();
+      return;
+    }
+    _audioReceiver.add(block);
+  }
+
+  void _onExternalStart(SstvMode mode) {
+    if (receiving || decoding) {
+      // Bild aus dem Netz laeuft bereits: dieses nicht vermischen
+      _externalActive = false;
+      status = 'RX: ${mode.label} erkannt, aber Empfang läuft bereits';
+      _notify();
+      return;
+    }
+    _externalActive = true;
+    _externalMode = mode;
+    _receiveSamples.clear();
+    status = 'RX: ${mode.label} erkannt (VIS) · ${audio.inputName}';
+    AppLogger.info('SSTV', 'RX vom Audioeingang: ${mode.label} erkannt');
+    _notify();
+  }
+
+  void _onExternalSamples(Int16List samples) {
+    if (_externalActive) _appendSamples(samples);
+  }
+
+  void _onExternalEnd() {
+    if (!_externalActive) return;
+    _externalActive = false;
+    unawaited(_finishReceive());
   }
 
   static const int _maximumImageBytes = 32 * 1024 * 1024;
@@ -76,7 +162,10 @@ class SstvService extends ChangeNotifier {
 
   void setActive(bool value) {
     active = value;
+    if (active) audio.refreshDevices();
     if (!active) {
+      _stopExternalRx();
+      _externalMode = null;
       _decodeToken++;
       _receiveQuietTimer?.cancel();
       _receiveSamples.clear();
@@ -149,13 +238,16 @@ class SstvService extends ChangeNotifier {
       await radio.transmitDigitalAudio(
         mode: AudioPacket.sstvLinearPcmModulation,
         requiredChannel: 25,
-        frames: SstvModem.encodeImage(
-          stamped,
-          selectedMode,
-          onProgress: (value) {
-            progress = value;
-            _notify();
-          },
+        // Zusaetzlich auf den gewaehlten TX-Ausgang (Soundkarte)
+        frames: audio.tee(
+          SstvModem.encodeImage(
+            stamped,
+            selectedMode,
+            onProgress: (value) {
+              progress = value;
+              _notify();
+            },
+          ),
         ),
       );
       await store.saveImage(stamped, sent: true);
@@ -205,7 +297,7 @@ class SstvService extends ChangeNotifier {
   }
 
   void _onAudio(Uint8List data) {
-    if (!active || !channelReady) return;
+    if (!active || !channelReady || _externalActive) return;
     final packet = AudioPacket.parse(data);
     if (packet == null ||
         packet.channel != 25 ||
@@ -234,6 +326,7 @@ class SstvService extends ChangeNotifier {
 
   void _onGatewayAudio(DigitalPcmFrame frame) {
     if (!active ||
+        _externalActive ||
         !channelReady ||
         !AudioPacket.isSstvModulation(frame.modulation)) {
       return;
@@ -279,7 +372,7 @@ class SstvService extends ChangeNotifier {
         if (!_isDisposed &&
             active &&
             _partialLinesDecoded > linesBefore &&
-            SstvModem.completeLineCount(_receiveSamples.length, selectedMode) >
+            SstvModem.completeLineCount(_receiveSamples.length, _rxMode) >
                 _partialLinesDecoded) {
           _schedulePartialDecode();
         }
@@ -289,7 +382,8 @@ class SstvService extends ChangeNotifier {
 
   Future<void> _decodeAvailableLines() async {
     try {
-      final mode = selectedMode;
+      final mode = _rxMode;
+      final analog = _externalMode != null;
       final height = SstvModem.imageHeight(mode);
       _partialRgba ??= Uint8List(320 * height * 4);
       final available = SstvModem.completeLineCount(
@@ -297,12 +391,20 @@ class SstvService extends ChangeNotifier {
         mode,
       );
       while (_partialLinesDecoded < available) {
-        if (!SstvModem.decodeLine(
-          _receiveSamples,
-          mode,
-          _partialLinesDecoded,
-          _partialRgba!,
-        )) {
+        final decoded = analog
+            ? SstvModem.decodeLineAnalog(
+                _receiveSamples,
+                mode,
+                _partialLinesDecoded,
+                _partialRgba!,
+              )
+            : SstvModem.decodeLine(
+                _receiveSamples,
+                mode,
+                _partialLinesDecoded,
+                _partialRgba!,
+              );
+        if (!decoded) {
           break;
         }
         _partialLinesDecoded++;
@@ -360,15 +462,18 @@ class SstvService extends ChangeNotifier {
     _receiveSamples.clear();
     receiving = false;
     decoding = true;
-    status = 'Synchronisiere ${selectedMode.label} …';
+    final mode = _rxMode;
+    final analog = _externalMode != null;
+    _externalMode = null;
+    status = 'Synchronisiere ${mode.label} …';
     _notify();
     try {
-      final mode = selectedMode;
       final token = _decodeToken;
       final (resultToken, frame) = await SstvModem.decodeInIsolate(
         pcm,
         mode,
         token: token,
+        analog: analog,
       );
       if (resultToken != token) return;
       if (_isDisposed || token != _decodeToken) return;
@@ -380,7 +485,9 @@ class SstvService extends ChangeNotifier {
       await store.saveFrame(frame, sent: false);
       await refreshRecent();
       progress = 1;
-      status = 'Bild empfangen · Auto-Slant korrigiert';
+      status = analog
+          ? 'Bild empfangen · ${mode.label} · Audioeingang'
+          : 'Bild empfangen · Auto-Slant korrigiert';
     } catch (error) {
       lastError = error;
       status = 'SSTV-Empfang fehlgeschlagen';
@@ -411,6 +518,7 @@ class SstvService extends ChangeNotifier {
     _audioSubscription?.cancel();
     _controlSubscription?.cancel();
     _gatewaySubscription?.cancel();
+    audio.dispose();
     liveImage?.dispose();
     liveImage = null;
     super.dispose();

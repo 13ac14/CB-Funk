@@ -4,11 +4,14 @@ import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../audio/audio_engine.dart';
 import '../audio/audio_packet.dart';
 import '../audio/mulaw.dart';
 import '../state/radio_controller.dart';
+import 'external_audio_port.dart';
+import 'packet_audio_receiver.dart';
 import 'packet_radio_modem.dart';
 
 class PacketRadioEntry {
@@ -32,6 +35,96 @@ class PacketRadioService extends ChangeNotifier {
     _audioSubscription = radio.mqtt.audioStream.listen(_onAudio);
     _controlSubscription = radio.mqtt.ctlStream.listen(_onControl);
     _gatewaySubscription = radio.digitalPcmStream.listen(_onGatewayAudio);
+    unawaited(_loadLeadIn());
+    unawaited(audio.load());
+  }
+
+  /// Soundkarte fuer Packet Radio: RX-Eingang und TX-Ausgang
+  final ExternalAudioPort audio = ExternalAudioPort('packet');
+
+  late final PacketAudioReceiver _audioReceiver = PacketAudioReceiver(
+    onSegment: (segment) => unawaited(_decodeExternal(segment)),
+  );
+
+  /// RX am Audioeingang aktiv?
+  bool get rxListening => audio.rxActive;
+
+  /// RX am gewaehlten Audioeingang ein-/ausschalten
+  void toggleRx() {
+    if (audio.rxActive) {
+      audio.stopRx();
+      _audioReceiver.reset();
+      status = 'RX aus';
+    } else if (audio.startRx(_onExternalAudio)) {
+      _audioReceiver.reset();
+      status = 'RX: lausche · ${audio.inputName}';
+    } else {
+      status = 'RX: ${audio.error ?? 'Eingang nicht verfügbar'}';
+    }
+    if (!_isDisposed) notifyListeners();
+  }
+
+  void _onExternalAudio(Int16List block) {
+    // Waehrend eigener Sendung nicht empfangen (wie beim Funkgeraet)
+    if (!active || sending) {
+      _audioReceiver.reset();
+      return;
+    }
+    _audioReceiver.add(block);
+  }
+
+  /// Aussendung vom Audioeingang dekodieren (mit Pegelausgleich der Toene)
+  Future<void> _decodeExternal(Int16List segment) async {
+    try {
+      final decoded = await compute(
+        PacketRadioModem.decodePcmNormalized,
+        segment,
+      );
+      if (_isDisposed || decoded == null) return;
+      final entry = PacketRadioEntry(
+        time: DateTime.now(),
+        from: decoded.from,
+        to: decoded.to,
+        text: decoded.text,
+        sent: false,
+      );
+      _addEntry(entry);
+      if (logging) await _appendLog(entry);
+      status = 'Empfangen (Audio) · ${decoded.from} > ${decoded.to}';
+      if (!_isDisposed) notifyListeners();
+    } catch (error) {
+      status = 'Packet-Radio-Empfang (Audio) fehlgeschlagen: $error';
+      if (!_isDisposed) notifyListeners();
+    }
+  }
+
+  /// Waehlbare Vorlaufzeiten (ms) vor jedem Packet-Rahmen
+  static const List<int> leadInOptions = <int>[300, 400, 500];
+  static const String _leadInKey = 'packetLeadInMs';
+
+  /// Vorlauf vor jedem Rahmen (Flags), damit Funkgeraet/VOX und Empfaenger
+  /// (z. B. Direwolf) sicher bereit sind.
+  int leadInMs = PacketRadioModem.defaultLeadIn.inMilliseconds;
+
+  Future<void> _loadLeadIn() async {
+    try {
+      final stored = (await SharedPreferences.getInstance()).getInt(_leadInKey);
+      if (stored != null && leadInOptions.contains(stored) && !_isDisposed) {
+        leadInMs = stored;
+        notifyListeners();
+      }
+    } catch (_) {}
+  }
+
+  void setLeadIn(int ms) {
+    if (!leadInOptions.contains(ms) || ms == leadInMs) return;
+    leadInMs = ms;
+    unawaited(
+      SharedPreferences.getInstance()
+          .then((p) => p.setInt(_leadInKey, ms))
+          .catchError((Object _) => false),
+    );
+    if (!_isDisposed) notifyListeners();
   }
 
   final RadioController radio;
@@ -58,7 +151,10 @@ class PacketRadioService extends ChangeNotifier {
 
   void setActive(bool value) {
     active = value;
+    if (active) audio.refreshDevices();
     if (!active) {
+      audio.stopRx();
+      _audioReceiver.reset();
       _receiveQuietTimer?.cancel();
       _receiveSamples.clear();
     }
@@ -78,6 +174,7 @@ class PacketRadioService extends ChangeNotifier {
       from: from,
       to: destination,
       text: text,
+      leadIn: Duration(milliseconds: leadInMs),
     );
     sending = true;
     status = 'Sende an $destination …';
@@ -86,7 +183,8 @@ class PacketRadioService extends ChangeNotifier {
       await radio.transmitDigitalAudio(
         mode: AudioPacket.packetRadioLinearPcmModulation,
         requiredChannel: 24,
-        frames: _frames(pcm),
+        // Zusaetzlich auf den gewaehlten TX-Ausgang (Soundkarte)
+        frames: audio.tee(_frames(pcm)),
       );
       final entry = PacketRadioEntry(
         time: DateTime.now(),
@@ -212,6 +310,7 @@ class PacketRadioService extends ChangeNotifier {
   @override
   void dispose() {
     _isDisposed = true;
+    audio.dispose();
     _receiveQuietTimer?.cancel();
     _audioSubscription?.cancel();
     _controlSubscription?.cancel();

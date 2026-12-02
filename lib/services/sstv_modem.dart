@@ -121,6 +121,7 @@ class SstvModem {
     Int16List samples,
     SstvMode mode, {
     required int token,
+    bool analog = false,
   }) async {
     final modeIndex = mode.index;
     final transferredPcm = TransferableTypedData.fromList(<Uint8List>[
@@ -137,7 +138,9 @@ class SstvModem {
         bytes.offsetInBytes,
         bytes.lengthInBytes ~/ 2,
       );
-      final frame = decode(pcm, SstvMode.values[modeIndex], autoSlant: true);
+      final frame = analog
+          ? decodeAnalog(pcm, SstvMode.values[modeIndex])
+          : decode(pcm, SstvMode.values[modeIndex], autoSlant: true);
       if (frame == null) return <Object?>[token, null];
       return <Object?>[
         token,
@@ -241,16 +244,25 @@ class SstvModem {
     if (tail.isNotEmpty) yield tail;
   }
 
+  /// VIS-Startsignal nach SSTV-Standard: 1900 Hz 300 ms, 1200 Hz 10 ms,
+  /// 1900 Hz 300 ms, Startbit 1200 Hz 30 ms, 7 Datenbits (niedrigstes Bit
+  /// zuerst, 1100 Hz = 1, 1300 Hz = 0), gerade Paritaet, Stoppbit 1200 Hz,
+  /// je 30 ms. Ergibt z. B. 0xAC (Martin 1), 0x3C (Scottie 1), 0x88 (Robot 36).
   static void _writeHeader(_PcmWriter writer, SstvMode mode) {
     writer.tone(1900, 0.3);
     writer.tone(1200, 0.01);
     writer.tone(1900, 0.3);
     writer.tone(1200, 0.03);
-    writer.tone(1100, 0.03);
-    for (var bit = 0; bit < 8; bit++) {
-      writer.tone((mode.visCode & (1 << bit)) == 0 ? 1100 : 1300, 0.03);
+    var ones = 0;
+    for (var bit = 0; bit < 7; bit++) {
+      final one = (mode.visCode >> bit) & 1 == 1;
+      if (one) ones++;
+      writer.tone(one ? 1100 : 1300, 0.03);
     }
+    writer.tone(ones.isOdd ? 1100 : 1300, 0.03);
     writer.tone(1200, 0.03);
+    // Scottie 1: einmaliger Start-Sync vor der ersten Zeile
+    if (mode == SstvMode.scottie1) writer.tone(1200, 0.009);
   }
 
   static void _encodeLine(
@@ -270,6 +282,8 @@ class SstvModem {
     }
   }
 
+  /// Martin 1 (446,446 ms je Zeile): Sync 4,862 ms, Porch 0,572 ms,
+  /// Gruen, Trenner, Blau, Trenner, Rot, Trenner (je 146,432 ms / 0,572 ms).
   static void _encodeMartinLine(
     _PcmWriter writer,
     ByteData pixels,
@@ -283,14 +297,18 @@ class SstvModem {
     _writeComponent(writer, pixels, y, height, 2, 0.146432);
     writer.tone(1500, 0.000572);
     _writeComponent(writer, pixels, y, height, 0, 0.146432);
+    writer.tone(1500, 0.000572);
   }
 
+  /// Scottie 1 (428,22 ms je Zeile): Trenner 1,5 ms, Gruen 138,24 ms,
+  /// Trenner 1,5 ms, Blau 138,24 ms, Sync 9 ms, Porch 1,5 ms, Rot 138,24 ms.
   static void _encodeScottieLine(
     _PcmWriter writer,
     ByteData pixels,
     int y,
     int height,
   ) {
+    writer.tone(1500, 0.0015);
     _writeComponent(writer, pixels, y, height, 1, 0.13824);
     writer.tone(1500, 0.0015);
     _writeComponent(writer, pixels, y, height, 2, 0.13824);
@@ -299,6 +317,9 @@ class SstvModem {
     _writeComponent(writer, pixels, y, height, 0, 0.13824);
   }
 
+  /// Robot 36 (150 ms je Zeile): Sync 9 ms, Porch 3 ms, Y 88 ms, Trenner
+  /// 4,5 ms (1500 Hz gerade / 2300 Hz ungerade Zeile), Porch 1900 Hz 1,5 ms,
+  /// Farbe 44 ms: gerade Zeilen R-Y, ungerade B-Y (je fuer das Zeilenpaar).
   static void _encodeRobotLine(
     _PcmWriter writer,
     ByteData pixels,
@@ -309,12 +330,22 @@ class SstvModem {
     writer.tone(1500, 0.003);
     for (var x = 0; x < _width; x++) {
       final (luma, _, _) = _yuv(pixels, x, y, height);
-      writer.tone(_pixelFrequency(luma), 0.088 / _width);
+      writer.tone(_pixelFrequency(luma.round()), 0.088 / _width);
     }
-    writer.tone(1500, 0.0045);
+    writer.tone(y.isEven ? 1500 : 2300, 0.0045);
+    writer.tone(1900, 0.0015);
+    final pair = y - (y & 1);
     for (var x = 0; x < _width ~/ 2; x++) {
-      final (_, u, v) = _yuv(pixels, x * 2, y, height);
-      writer.tone(_pixelFrequency(y.isEven ? u : v), 0.044 / (_width / 2));
+      // Mittelwert ueber 2 x 2 Pixel des Zeilenpaars
+      var sum = 0.0;
+      for (final row in [pair, pair + 1]) {
+        for (final column in [x * 2, x * 2 + 1]) {
+          final (_, cb, cr) = _yuv(pixels, column, row, height);
+          sum += y.isEven ? cr : cb;
+        }
+      }
+      final value = (sum / 4).round().clamp(0, 255);
+      writer.tone(_pixelFrequency(value), 0.044 / (_width / 2));
     }
   }
 
@@ -332,18 +363,34 @@ class SstvModem {
     }
   }
 
-  static (int, int, int) _yuv(ByteData pixels, int x, int y, int height) {
+  /// YCbCr nach ITU-R BT.601 (Y 16-235, Farbe 16-240), wie bei Robot 36
+  /// ueblich. Liefert (Y, B-Y, R-Y).
+  static (double, double, double) _yuv(
+    ByteData pixels,
+    int x,
+    int y,
+    int height,
+  ) {
     final offset = (math.min(height - 1, y) * _width + x) * 4;
     final red = pixels.getUint8(offset).toDouble();
     final green = pixels.getUint8(offset + 1).toDouble();
     final blue = pixels.getUint8(offset + 2).toDouble();
-    final luma = 0.299 * red + 0.587 * green + 0.114 * blue;
-    final u = 128 + (blue - luma) * 0.565;
-    final v = 128 + (red - luma) * 0.713;
     return (
-      luma.round().clamp(0, 255),
-      u.round().clamp(0, 255),
-      v.round().clamp(0, 255),
+      16 + (65.738 * red + 129.057 * green + 25.064 * blue) / 256,
+      128 + (-37.945 * red - 74.494 * green + 112.439 * blue) / 256,
+      128 + (112.439 * red - 94.154 * green - 18.285 * blue) / 256,
+    );
+  }
+
+  /// YCbCr (BT.601) zurueck nach RGB
+  static (int, int, int) _rgbFromYuv(double y, double cb, double cr) {
+    final l = 1.164 * (y - 16);
+    final u = cb - 128;
+    final v = cr - 128;
+    return (
+      (l + 1.596 * v).round().clamp(0, 255).toInt(),
+      (l - 0.813 * v - 0.391 * u).round().clamp(0, 255).toInt(),
+      (l + 2.018 * u).round().clamp(0, 255).toInt(),
     );
   }
 
@@ -366,16 +413,27 @@ class SstvModem {
         _decodeFrame(samples, mode, autoSlant);
   }
 
+  /// Gesamtlaenge einer Sendung in Samples (VIS-Kopf bis Bildende).
+  static int totalSamples(SstvMode mode) => _layoutFor(mode).starts.last;
+
+  /// Beginn des VIS-Startbits (Ende des zweiten 1900-Hz-Vortons) in Samples.
+  static int visStartBitSample(SstvMode mode) => _layoutFor(mode).starts[3];
+
+  /// Beginn und Laenge des Sync-Impulses (1200 Hz) einer Zeile in Samples.
+  static (int, int) lineSync(SstvMode mode, int line) {
+    final layout = _layoutFor(mode);
+    final tone = layout.lineTone(line, layout.syncTone);
+    return (layout.starts[tone], layout.toneLength(tone));
+  }
+
   static int completeLineCount(int sampleCount, SstvMode mode) {
-    const headerSamples = 7520;
-    final lineSamples = switch (mode) {
-      SstvMode.martin1 => 3567,
-      SstvMode.scottie1 => 3414,
-      SstvMode.robot36 => 1188,
-    };
-    return ((sampleCount - headerSamples) ~/ lineSamples)
-        .clamp(0, imageHeight(mode))
-        .toInt();
+    final layout = _layoutFor(mode);
+    var lines = 0;
+    while (lines < layout.height &&
+        layout.starts[layout.lineTone(lines + 1, 0)] <= sampleCount) {
+      lines++;
+    }
+    return lines;
   }
 
   /// Mindestanteil der Zeilen mit erkanntem Sync, damit ein komplett
@@ -416,90 +474,52 @@ class SstvModem {
     if (line < 0 || line >= height || rgba.length != _width * height * 4) {
       return null;
     }
+    // Sollpositionen aus dem Zeitraster des Senders; der gefundene Sync
+    // verschiebt die ganze Zeile (Auto-Slant).
+    final layout = _layoutFor(mode);
+    final expected = layout.starts[layout.lineTone(line, layout.syncTone)];
     var synced = true;
-    int locate(int expected) {
-      if (!autoSlant) return expected;
+    var shift = 0;
+    if (autoSlant) {
       final found = _findSync(samples, expected, 120);
-      if (found >= 0) return found;
-      synced = false;
-      return expected;
+      if (found >= 0) {
+        shift = found - expected;
+      } else {
+        synced = false;
+      }
+    }
+    final lineStart = layout.starts[layout.lineTone(line, 0)] + shift;
+    final lineEnd = layout.starts[layout.lineTone(line + 1, 0)] + shift;
+    if (lineStart < 0 || lineEnd > samples.length) return null;
+
+    Uint8List component(int firstTone, int pixels) {
+      final start = layout.starts[layout.lineTone(line, firstTone)];
+      final end = layout.starts[layout.lineTone(line, firstTone + pixels)];
+      return _decodeComponent(
+        samples,
+        start + shift,
+        (end - start) / pixels,
+        outputWidth: pixels,
+        windowRadius: 3,
+      );
     }
 
-    late final Uint8List first;
-    late final Uint8List second;
-    late final Uint8List third;
-    switch (mode) {
-      case SstvMode.martin1:
-        const syncLength = 39;
-        const porch = 5;
-        const componentSamples = 1171;
-        final expected = 7520 + line * 3567;
-        final sync = locate(expected);
-        if (sync + syncLength + porch + componentSamples * 3 > samples.length) {
-          return null;
-        }
-        var cursor = sync + syncLength + porch;
-        first = _decodeComponent(samples, cursor, componentSamples / _width);
-        cursor += componentSamples + porch;
-        second = _decodeComponent(samples, cursor, componentSamples / _width);
-        cursor += componentSamples + porch;
-        third = _decodeComponent(samples, cursor, componentSamples / _width);
-        _writeRgbLine(rgba, line, third, first, second);
-      case SstvMode.scottie1:
-        const componentSamples = 1106;
-        const separator = 12;
-        const syncLength = 72;
-        const porch = 12;
-        final expected = 7520 + line * 3414 + componentSamples * 2 + separator;
-        final sync = locate(expected);
-        final start = sync - componentSamples * 2 - separator;
-        if (start < 0 ||
-            sync + syncLength + porch + componentSamples > samples.length) {
-          return null;
-        }
-        first = _decodeComponent(samples, start, componentSamples / _width);
-        second = _decodeComponent(
-          samples,
-          start + componentSamples + separator,
-          componentSamples / _width,
-        );
-        third = _decodeComponent(
-          samples,
-          sync + syncLength + porch,
-          componentSamples / _width,
-        );
-        _writeRgbLine(rgba, line, third, first, second);
-      case SstvMode.robot36:
-        const syncLength = 72;
-        const porch = 24;
-        const lumaSamples = 704;
-        const separator = 36;
-        const chromaSamples = 352;
-        final expected = 7520 + line * 1188;
-        final sync = locate(expected);
-        if (sync +
-                syncLength +
-                porch +
-                lumaSamples +
-                separator +
-                chromaSamples >
-            samples.length) {
-          return null;
-        }
-        final luma = _decodeComponent(
-          samples,
-          sync + syncLength + porch,
-          lumaSamples / _width,
-          windowRadius: 3,
-        );
-        final chroma = _decodeComponent(
-          samples,
-          sync + syncLength + porch + lumaSamples + separator,
-          chromaSamples / (_width / 2),
-          outputWidth: _width ~/ 2,
-          windowRadius: 3,
-        );
-        _writeYuvLine(rgba, line, luma, chroma);
+    if (mode == SstvMode.robot36) {
+      _writeYuvLine(
+        rgba,
+        line,
+        component(layout.lumaTone, _width),
+        component(layout.chromaTone, _width ~/ 2),
+      );
+    } else {
+      final (greenTone, blueTone, redTone) = layout.rgbTones;
+      _writeRgbLine(
+        rgba,
+        line,
+        component(redTone, _width),
+        component(greenTone, _width),
+        component(blueTone, _width),
+      );
     }
     return synced;
   }
@@ -520,6 +540,8 @@ class SstvModem {
     }
   }
 
+  /// Toleranter Decoder: eine Robot-36-Zeile nur mit ihrer eigenen Farbe
+  /// (gerade Zeile R-Y, ungerade B-Y; der fehlende Anteil neutral).
   static void _writeYuvLine(
     Uint8List rgba,
     int line,
@@ -528,13 +550,15 @@ class SstvModem {
   ) {
     for (var x = 0; x < _width; x++) {
       final index = (line * _width + x) * 4;
-      final y = luma[x].toDouble();
-      final c = chroma[x ~/ 2] - 128;
-      final u = line.isEven ? c.toDouble() : 0.0;
-      final v = line.isOdd ? c.toDouble() : 0.0;
-      rgba[index] = (y + 1.403 * v).round().clamp(0, 255);
-      rgba[index + 1] = (y - 0.344 * u - 0.714 * v).round().clamp(0, 255);
-      rgba[index + 2] = (y + 1.770 * u).round().clamp(0, 255);
+      final c = chroma[x ~/ 2].toDouble();
+      final (r, g, b) = _rgbFromYuv(
+        luma[x].toDouble(),
+        line.isOdd ? c : 128,
+        line.isEven ? c : 128,
+      );
+      rgba[index] = r;
+      rgba[index + 1] = g;
+      rgba[index + 2] = b;
       rgba[index + 3] = 255;
     }
   }
@@ -746,12 +770,19 @@ class SstvModem {
       final luma = <Int16List>[];
       final chroma = <Int16List>[];
       for (var line = 0; line < height; line++) {
-        final y = _exactComponent(samples, layout, line, 2, _width, offset);
+        final y = _exactComponent(
+          samples,
+          layout,
+          line,
+          layout.lumaTone,
+          _width,
+          offset,
+        );
         final c = _exactComponent(
           samples,
           layout,
           line,
-          323,
+          layout.chromaTone,
           _width ~/ 2,
           offset,
         );
@@ -788,9 +819,7 @@ class SstvModem {
     int offset,
   ) {
     // Martin 1 und Scottie 1 senden je Zeile Gruen, Blau, Rot
-    final (greenTone, blueTone, redTone) = layout.mode == SstvMode.martin1
-        ? (2, 323, 644)
-        : (0, 321, 643);
+    final (greenTone, blueTone, redTone) = layout.rgbTones;
     return (
       _exactComponent(samples, layout, line, redTone, _width, offset),
       _exactComponent(samples, layout, line, greenTone, _width, offset),
@@ -814,9 +843,9 @@ class SstvModem {
     }
   }
 
-  /// Robot 36 sendet die Farbanteile abwechselnd: gerade Zeilen U, ungerade
-  /// Zeilen V. Jede Zeile bekommt beide Anteile aus ihrem Zeilenpaar.
-  /// [chroma] enthaelt die Farbzeilen ab Zeile 0 (fehlende = null).
+  /// Robot 36 sendet die Farbanteile abwechselnd: gerade Zeilen R-Y,
+  /// ungerade Zeilen B-Y. Jede Zeile bekommt beide Anteile aus ihrem
+  /// Zeilenpaar. [chroma] enthaelt die Farbzeilen ab Zeile 0 (fehlend = null).
   static void _writeRobotLine(
     Uint8List rgba,
     int line,
@@ -825,23 +854,25 @@ class SstvModem {
   ) {
     Int16List? at(int index) =>
         index >= 0 && index < chroma.length ? chroma[index] : null;
-    final Int16List? u;
-    final Int16List? v;
+    final Int16List? cb;
+    final Int16List? cr;
     if (line.isEven) {
-      u = at(line);
-      v = at(line + 1) ?? at(line - 1);
+      cr = at(line);
+      cb = at(line + 1) ?? at(line - 1);
     } else {
-      u = at(line - 1) ?? at(line + 1);
-      v = at(line);
+      cb = at(line);
+      cr = at(line - 1) ?? at(line + 1);
     }
     for (var x = 0; x < _width; x++) {
       final index = (line * _width + x) * 4;
-      final y = luma[x].toDouble();
-      final cu = (u == null ? 128 : u[x ~/ 2]) - 128.0;
-      final cv = (v == null ? 128 : v[x ~/ 2]) - 128.0;
-      rgba[index] = (y + 1.403 * cv).round().clamp(0, 255);
-      rgba[index + 1] = (y - 0.344 * cu - 0.714 * cv).round().clamp(0, 255);
-      rgba[index + 2] = (y + 1.770 * cu).round().clamp(0, 255);
+      final (r, g, b) = _rgbFromYuv(
+        luma[x].toDouble(),
+        (cb == null ? 128 : cb[x ~/ 2]).toDouble(),
+        (cr == null ? 128 : cr[x ~/ 2]).toDouble(),
+      );
+      rgba[index] = r;
+      rgba[index + 1] = g;
+      rgba[index + 2] = b;
       rgba[index + 3] = 255;
     }
   }
@@ -892,12 +923,241 @@ class SstvModem {
     }
 
     final chroma = List<Int16List?>.filled(line + 1, null);
-    chroma[line] = decoded(line, 323, _width ~/ 2);
-    if (line > 0) chroma[line - 1] = decoded(line - 1, 323, _width ~/ 2);
-    _writeRobotLine(rgba, line, decoded(line, 2, _width), chroma);
+    chroma[line] = decoded(line, layout.chromaTone, _width ~/ 2);
+    if (line > 0) {
+      chroma[line - 1] = decoded(line - 1, layout.chromaTone, _width ~/ 2);
+    }
+    _writeRobotLine(rgba, line, decoded(line, layout.lumaTone, _width), chroma);
     // Die ungerade Zeile vervollstaendigt die Farbe der geraden Zeile davor
     if (line.isOdd) {
-      _writeRobotLine(rgba, line - 1, decoded(line - 1, 2, _width), chroma);
+      _writeRobotLine(
+        rgba,
+        line - 1,
+        decoded(line - 1, layout.lumaTone, _width),
+        chroma,
+      );
+    }
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Empfang vom Audioeingang (Funkgeraet, Soundkarte)
+  //
+  // Analoges Audio ist verrauscht. Statt die Frequenz je Pixel aus 1-2
+  // Samples zu bestimmen (exakter Netz-Decoder), wird das Signal
+  // FM-demoduliert: Mischen auf 1900 Hz, Tiefpass, Phasendifferenz je Sample.
+  // Je Pixel wird die Frequenz ueber seine Dauer gemittelt. Der Strom muss
+  // auf dem Soll-Raster liegen (siehe SstvAudioReceiver).
+  // ---------------------------------------------------------------------------
+
+  static const double _analogCarrier = 1900;
+
+  /// Tiefpass (Hamming-gefenstertes Sinc, 1000 Hz, 17 Taps): guter
+  /// Kompromiss aus Rauschunterdrueckung und Bildschaerfe
+  static final Float64List _analogLowPass = () {
+    const taps = 17;
+    const cutoff = 1000 / sampleRate;
+    final h = Float64List(taps);
+    var sum = 0.0;
+    for (var k = 0; k < taps; k++) {
+      final m = k - (taps - 1) / 2;
+      final sinc = m == 0
+          ? 2 * cutoff
+          : math.sin(2 * math.pi * cutoff * m) / (math.pi * m);
+      final window = 0.54 - 0.46 * math.cos(2 * math.pi * k / (taps - 1));
+      h[k] = sinc * window;
+      sum += h[k];
+    }
+    for (var k = 0; k < taps; k++) {
+      h[k] /= sum;
+    }
+    return h;
+  }();
+
+  /// Momentanfrequenz (Hz) fuer die Samples [from, to).
+  static Float64List _fmDemod(List<int> samples, int from, int to) {
+    final n = to - from;
+    final i = Float64List(n);
+    final q = Float64List(n);
+    const w = 2 * math.pi * _analogCarrier / sampleRate;
+    for (var k = 0; k < n; k++) {
+      final index = from + k;
+      final x = index >= 0 && index < samples.length
+          ? samples[index].toDouble()
+          : 0.0;
+      i[k] = x * math.cos(w * index);
+      q[k] = -x * math.sin(w * index);
+    }
+    final h = _analogLowPass;
+    final half = h.length ~/ 2;
+    final fi = Float64List(n);
+    final fq = Float64List(n);
+    for (var k = 0; k < n; k++) {
+      var si = 0.0, sq = 0.0;
+      for (var t = 0; t < h.length; t++) {
+        final j = k + t - half;
+        if (j < 0 || j >= n) continue;
+        si += h[t] * i[j];
+        sq += h[t] * q[j];
+      }
+      fi[k] = si;
+      fq[k] = sq;
+    }
+    final frequency = Float64List(n);
+    for (var k = 1; k < n; k++) {
+      final re = fi[k] * fi[k - 1] + fq[k] * fq[k - 1];
+      final im = fq[k] * fi[k - 1] - fi[k] * fq[k - 1];
+      frequency[k] =
+          _analogCarrier + math.atan2(im, re) * sampleRate / (2 * math.pi);
+    }
+    frequency[0] = n > 1 ? frequency[1] : _analogCarrier;
+    return frequency;
+  }
+
+  /// Pixelwerte eines Bildanteils aus der demodulierten Frequenz
+  /// ([frequency] beginnt bei Sample [from]).
+  static Int16List _analogComponent(
+    Float64List frequency,
+    int from,
+    _SstvLayout layout,
+    int line,
+    int firstTone,
+    int pixelCount,
+  ) {
+    final values = Int16List(pixelCount);
+    for (var x = 0; x < pixelCount; x++) {
+      final tone = layout.lineTone(line, firstTone + x);
+      var start = layout.starts[tone] - from;
+      var end = layout.starts[tone + 1] - from;
+      if (end <= start) {
+        // Pixel kuerzer als ein Sample: naechstes Sample
+        end = start + 1;
+      }
+      start = start.clamp(0, frequency.length - 1);
+      end = end.clamp(start + 1, frequency.length);
+      var sum = 0.0;
+      for (var k = start; k < end; k++) {
+        sum += frequency[k];
+      }
+      final f = sum / (end - start);
+      values[x] = (((f - 1500) / 800) * 255).round().clamp(0, 255).toInt();
+    }
+    return values;
+  }
+
+  /// Ganzes Bild vom Audioeingang dekodieren (Strom auf dem Soll-Raster,
+  /// beginnend am Bildanfang). null, wenn zu wenig Samples vorliegen.
+  static SstvDecodedFrame? decodeAnalog(List<int> samples, SstvMode mode) {
+    final layout = _layoutFor(mode);
+    final height = layout.height;
+    final firstLine = layout.starts[layout.lineTone(0, 0)];
+    if (samples.length < layout.starts[layout.lineTone(height ~/ 2, 0)]) {
+      return null;
+    }
+    final frequency = _fmDemod(samples, firstLine, layout.starts.last);
+    final rgba = Uint8List(_width * height * 4);
+    final available = completeLineCount(samples.length, mode);
+    if (mode == SstvMode.robot36) {
+      final luma = <Int16List>[];
+      final chroma = <Int16List?>[];
+      for (var line = 0; line < available; line++) {
+        luma.add(
+          _analogComponent(
+            frequency,
+            firstLine,
+            layout,
+            line,
+            layout.lumaTone,
+            _width,
+          ),
+        );
+        chroma.add(
+          _analogComponent(
+            frequency,
+            firstLine,
+            layout,
+            line,
+            layout.chromaTone,
+            _width ~/ 2,
+          ),
+        );
+      }
+      for (var line = 0; line < available; line++) {
+        _writeRobotLine(rgba, line, luma[line], chroma);
+      }
+    } else {
+      final (greenTone, blueTone, redTone) = layout.rgbTones;
+      for (var line = 0; line < available; line++) {
+        Int16List c(int tone) =>
+            _analogComponent(frequency, firstLine, layout, line, tone, _width);
+        _writeRgbValues(rgba, line, c(redTone), c(greenTone), c(blueTone));
+      }
+    }
+    return SstvDecodedFrame(
+      width: _width,
+      height: height,
+      rgba: rgba,
+      linesDecoded: available,
+    );
+  }
+
+  /// Eine Zeile vom Audioeingang dekodieren (Live-Vorschau). false, wenn
+  /// die Zeile noch nicht vollstaendig vorliegt.
+  static bool decodeLineAnalog(
+    List<int> samples,
+    SstvMode mode,
+    int line,
+    Uint8List rgba,
+  ) {
+    final layout = _layoutFor(mode);
+    if (line < 0 ||
+        line >= layout.height ||
+        rgba.length != _width * layout.height * 4 ||
+        !_lineComplete(samples, layout, line, 0)) {
+      return false;
+    }
+    Int16List component(int index, int firstTone, int pixels) {
+      final from = layout.starts[layout.lineTone(index, 0)] - 16;
+      final to = layout.starts[layout.lineTone(index + 1, 0)] + 16;
+      return _analogComponent(
+        _fmDemod(samples, from, to),
+        from,
+        layout,
+        index,
+        firstTone,
+        pixels,
+      );
+    }
+
+    if (mode != SstvMode.robot36) {
+      final (greenTone, blueTone, redTone) = layout.rgbTones;
+      _writeRgbValues(
+        rgba,
+        line,
+        component(line, redTone, _width),
+        component(line, greenTone, _width),
+        component(line, blueTone, _width),
+      );
+      return true;
+    }
+    final chroma = List<Int16List?>.filled(line + 1, null);
+    chroma[line] = component(line, layout.chromaTone, _width ~/ 2);
+    if (line > 0) {
+      chroma[line - 1] = component(line - 1, layout.chromaTone, _width ~/ 2);
+    }
+    _writeRobotLine(
+      rgba,
+      line,
+      component(line, layout.lumaTone, _width),
+      chroma,
+    );
+    if (line.isOdd) {
+      _writeRobotLine(
+        rgba,
+        line - 1,
+        component(line - 1, layout.lumaTone, _width),
+        chroma,
+      );
     }
     return true;
   }
@@ -1049,14 +1309,23 @@ class _SstvLayout {
   final int tonesPerLine;
   final int height;
 
-  /// Martin: Sync, Porch, G, Trenner, B, Trenner, R.
-  /// Scottie: G, Trenner, B, Sync, Porch, R. Robot: Sync, Porch, Y, Trenner, C.
-  int get syncTone => mode == SstvMode.scottie1 ? 641 : 0;
+  /// Martin: Sync, Porch, G, Trenner, B, Trenner, R, Trenner.
+  /// Scottie: Trenner, G, Trenner, B, Sync, Porch, R.
+  /// Robot: Sync, Porch, Y, Trenner, Porch, Farbe.
+  int get syncTone => mode == SstvMode.scottie1 ? 642 : 0;
+
+  /// Erster Ton von Gruen, Blau, Rot (Martin 1, Scottie 1)
+  (int, int, int) get rgbTones =>
+      mode == SstvMode.martin1 ? (2, 323, 644) : (1, 322, 644);
+
+  /// Robot 36: erster Ton der Helligkeit und der Farbe
+  int get lumaTone => 2;
+  int get chromaTone => 324;
 
   int get expectedTonesPerLine => switch (mode) {
-    SstvMode.martin1 => 964,
-    SstvMode.scottie1 => 963,
-    SstvMode.robot36 => 483,
+    SstvMode.martin1 => 965,
+    SstvMode.scottie1 => 964,
+    SstvMode.robot36 => 484,
   };
 
   int lineTone(int line, int index) =>

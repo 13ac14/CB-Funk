@@ -5,6 +5,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../services/external_audio_port.dart';
 import '../services/packet_radio_service.dart';
 import '../services/sstv_modem.dart';
 import '../services/sstv_service.dart';
@@ -179,7 +180,13 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
               ],
             ),
           ),
-          const SizedBox(height: 8),
+          const SizedBox(height: 6),
+          _audioRow(
+            service.audio,
+            rxOn: service.rxListening,
+            onRx: service.toggleRx,
+          ),
+          const SizedBox(height: 4),
           Row(
             children: [
               const Text(
@@ -488,14 +495,21 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
                     ),
             ),
           ),
-          const SizedBox(height: 7),
+          const SizedBox(height: 6),
+          _audioRow(
+            service.audio,
+            rxOn: service.rxListening,
+            onRx: service.toggleRx,
+          ),
+          const SizedBox(height: 6),
           Row(
             children: [
               Expanded(
                 child: TextField(
                   controller: _destination,
                   enabled: !service.sending,
-                  maxLength: 6,
+                  // Rufzeichen mit SSID, z. B. DH9YAP-2
+                  maxLength: 9,
                   textCapitalization: TextCapitalization.characters,
                   decoration: _fieldDecoration('TO', counterText: ''),
                   style: const TextStyle(color: Color(0xFFFFE1B4)),
@@ -536,6 +550,32 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
               const Text(
                 'Lokales Text-Log',
                 style: TextStyle(color: Color(0xFFE4CCAA), fontSize: 10),
+              ),
+              const SizedBox(width: 10),
+              const Text(
+                'VORLAUF',
+                style: TextStyle(
+                  color: Color(0xFFE9C99C),
+                  fontWeight: FontWeight.w800,
+                  fontSize: 9,
+                ),
+              ),
+              const SizedBox(width: 4),
+              DropdownButton<int>(
+                value: service.leadInMs,
+                isDense: true,
+                dropdownColor: const Color(0xFF352116),
+                style: const TextStyle(color: Color(0xFFFFE1B4), fontSize: 10),
+                underline: const SizedBox.shrink(),
+                items: [
+                  for (final ms in PacketRadioService.leadInOptions)
+                    DropdownMenuItem(value: ms, child: Text('$ms ms')),
+                ],
+                onChanged: service.sending
+                    ? null
+                    : (ms) {
+                        if (ms != null) service.setLeadIn(ms);
+                      },
               ),
               const Spacer(),
               Text(
@@ -582,6 +622,121 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
         content: Text(error.toString()),
         duration: const Duration(seconds: 4),
       ),
+    );
+  }
+
+  /// Soundkarte waehlen: RX-Eingang (Empfang), TX-Ausgang (Senden) und
+  /// RX-Schalter, der den Eingang auf Signale ueberwacht.
+  Widget _audioRow(
+    ExternalAudioPort port, {
+    required bool rxOn,
+    required VoidCallback onRx,
+  }) => ListenableBuilder(
+    listenable: port,
+    builder: (context, _) => Row(
+      children: [
+        const Text(
+          'AUDIO',
+          style: TextStyle(
+            color: Color(0xFFE9C99C),
+            fontWeight: FontWeight.w800,
+            fontSize: 9,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: _deviceDropdown(
+            label: 'RX-Eingang',
+            value: port.inputName,
+            devices: [for (final d in port.inputs) d.name],
+            onChanged: port.setInput,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: _deviceDropdown(
+            label: 'TX-Ausgang',
+            value: port.outputName,
+            devices: [for (final d in port.outputs) d.name],
+            onChanged: port.setOutput,
+          ),
+        ),
+        IconButton(
+          tooltip: 'Geräteliste neu laden',
+          onPressed: port.refreshDevices,
+          icon: const Icon(Icons.refresh, size: 16),
+          color: const Color(0xFFFFD89B),
+          padding: EdgeInsets.zero,
+          constraints: const BoxConstraints.tightFor(width: 26, height: 26),
+        ),
+        const SizedBox(width: 2),
+        Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _smallButton(
+              rxOn ? 'RX AN' : 'RX',
+              active: rxOn,
+              onPressed: port.inputName.isEmpty && !rxOn ? null : onRx,
+            ),
+            SizedBox(
+              width: 46,
+              height: 3,
+              child: rxOn
+                  ? LinearProgressIndicator(
+                      value: port.rxLevel.clamp(0.0, 1.0),
+                      backgroundColor: const Color(0xFF47301E),
+                      color: port.rxLevel > 0.9
+                          ? const Color(0xFFFF8C78)
+                          : const Color(0xFFFFC666),
+                    )
+                  : null,
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+
+  Widget _deviceDropdown({
+    required String label,
+    required String value,
+    required List<String> devices,
+    required ValueChanged<String> onChanged,
+  }) {
+    final missing = value.isNotEmpty && !devices.contains(value);
+    return DropdownButton<String>(
+      value: value,
+      isExpanded: true,
+      isDense: true,
+      dropdownColor: const Color(0xFF352116),
+      style: const TextStyle(color: Color(0xFFFFE1B4), fontSize: 10),
+      underline: Container(height: 1, color: const Color(0xFF6D482C)),
+      items: [
+        DropdownMenuItem(value: '', child: Text('$label: aus')),
+        if (missing)
+          DropdownMenuItem(
+            value: value,
+            child: Text(
+              '$value (nicht verbunden)',
+              overflow: TextOverflow.ellipsis,
+            ),
+          ),
+        for (final name in devices)
+          DropdownMenuItem(
+            value: name,
+            child: Text(name, overflow: TextOverflow.ellipsis),
+          ),
+      ],
+      selectedItemBuilder: (context) => [
+        Text('$label: aus', overflow: TextOverflow.ellipsis),
+        if (missing)
+          Text('$label: $value (fehlt)', overflow: TextOverflow.ellipsis),
+        for (final name in devices)
+          Text('$label: $name', overflow: TextOverflow.ellipsis),
+      ],
+      onChanged: (name) {
+        if (name != null) onChanged(name);
+      },
     );
   }
 

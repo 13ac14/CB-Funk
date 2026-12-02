@@ -281,8 +281,13 @@ void main() {
         );
       }
       encoder.close();
+      await until(() => zello.activeSpeaker != null);
+      expect(zello.activeSpeaker, 'alice');
       socket.add(jsonEncode({'command': 'on_stream_stop', 'stream_id': 77}));
       await until(() => link.published.length >= 30);
+      // Nach dem Ende der Durchsage wieder Normalzustand
+      await until(() => zello.activeSpeaker == null);
+      expect(zello.activeSpeaker, isNull);
       expect(link.published.length, 30);
       final first = link.published.first;
       expect(first.sender, zello.bridgeSenderId);
