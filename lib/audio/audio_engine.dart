@@ -10,6 +10,7 @@ import 'package:record/record.dart';
 
 import '../config/app_config.dart';
 import '../models/enums.dart';
+import '../gateway/gateway_pause_guard.dart';
 import '../gateway/ptt_driver.dart';
 import '../services/app_logger.dart';
 import '../services/mqtt_service.dart';
@@ -1023,6 +1024,37 @@ class AudioEngine {
   int _gwTicks = 0;
   int _gwTxTicks = 0;
   int _gwTestTicks = 0;
+
+  // ---- Sprechpausen-Ansage (Gateway, nicht Kanal 24/25) ----
+  /// Vom Controller gesetzt: Haken "Sprechpausen einhalten". Beim Umschalten
+  /// beginnt die Zaehlung neu (keine alte, vorgemerkte Ansage).
+  bool get gwPauseGuard => _gwPauseGuard;
+  set gwPauseGuard(bool value) {
+    if (value == _gwPauseGuard) return;
+    _gwPauseGuard = value;
+    _pauseGuard.reset();
+  }
+
+  bool _gwPauseGuard = false;
+  final GatewayPauseGuard _pauseGuard = GatewayPauseGuard();
+  Int16List? _pauseClip;
+  int _pausePos = -1; // -1 = keine Ansage aktiv
+
+  /// Ansage laden (WAV, PCM 16 Bit, mono, 8 kHz). false bei falschem Format.
+  bool loadPauseAnnouncement(List<int> wavBytes) {
+    final samples = parseWavPcm16Mono8k(wavBytes);
+    if (samples == null || samples.isEmpty) return false;
+    _pauseClip = Int16List.fromList(samples);
+    return true;
+  }
+
+  bool get _pauseAllowed =>
+      gwPauseGuard &&
+      _pauseClip != null &&
+      state.channel != 24 &&
+      state.channel != 25;
+
+  bool get _announcing => _pausePos >= 0;
   double _gwPhase = 0;
 
   void _setGwInfo(String s) {
@@ -1217,6 +1249,8 @@ class AudioEngine {
     _voxAbove = 0;
     _resetDigitalGate();
     if (_voxOpen) _voxClose();
+    _endPauseAnnouncement();
+    _pauseGuard.reset();
     if (_gwState != 0) {
       _gwKey(false);
       _gwState = 0;
@@ -1297,6 +1331,7 @@ class AudioEngine {
       _voxAbove = lvl >= thr ? _voxAbove + 1 : 0;
       if (_voxAbove >= 2) {
         _voxOpen = true;
+        _pauseGuard.start();
         _voxHangLeft = (state.gwHangMs / 20).round();
         _seq = 0;
         _txChannel = state.channel;
@@ -1359,8 +1394,50 @@ class AudioEngine {
     }
   }
 
+  /// Ansage "Sprechpause einhalten": aufs Funkgeraet (PTT) und ins Netz
+  /// (mit Gateway-Kennung, andere Gateways geben sie nicht weiter).
+  void _startPauseAnnouncement() {
+    _pausePos = 0;
+    _seq = 0;
+    _txChannel = state.channel;
+    _txMod = state.modulation.index;
+    _txAnt = state.antennaDb;
+    mqtt.publishPtt(_txChannel, true, _txAnt);
+    AppLogger.info(
+      'GATEWAY',
+      'Durchgänge ohne Sprechpause: Ansage auf Kanal $_txChannel',
+    );
+  }
+
+  void _playPauseAnnouncement(Int16List out) {
+    final clip = _pauseClip;
+    if (clip == null) {
+      _endPauseAnnouncement();
+      return;
+    }
+    final gain = state.gwOutGain;
+    final frame = Float64List(_frame);
+    for (var i = 0; i < _frame && _pausePos < clip.length; i++) {
+      final sample = clip[_pausePos++].toDouble();
+      frame[i] = sample;
+      out[i] = (sample * gain).round().clamp(-32768, 32767).toInt();
+    }
+    _publish(_encode(frame), gw: true);
+    if (_pausePos >= clip.length) {
+      _pauseGuard.announced();
+      _endPauseAnnouncement();
+    }
+  }
+
+  void _endPauseAnnouncement() {
+    if (_pausePos < 0) return;
+    _pausePos = -1;
+    mqtt.publishPtt(_txChannel, false, _txAnt);
+  }
+
   void _voxClose() {
     _voxOpen = false;
+    _pauseGuard.end();
     _voxAbove = 0;
     mqtt.publishPtt(_txChannel, false, _txAnt);
     _setGwInfo('Gateway bereit');
@@ -1401,6 +1478,8 @@ class AudioEngine {
         _fifo.clear();
         _talker = null;
         _gwTestTicks = 0;
+        _pauseGuard.end();
+        _endPauseAnnouncement();
         _gwIgnoreUntil = now.add(const Duration(seconds: 5));
         _setGwInfo('Sendezeit-Limit erreicht');
         onLevel?.call(0);
@@ -1412,7 +1491,17 @@ class AudioEngine {
     }
 
     if (_gwState == 0) {
-      if (primed || testing) {
+      // Nicht erlaubt (Haken aus, Kanal 24/25): nichts vormerken
+      if (!_pauseAllowed && _pauseGuard.pending) _pauseGuard.reset();
+      if (!primed &&
+          !testing &&
+          !_voxOpen &&
+          _pauseAllowed &&
+          _pauseGuard.shouldAnnounce) {
+        _startPauseAnnouncement();
+      }
+      if (primed && !testing && !_announcing) _pauseGuard.start();
+      if (primed || testing || _announcing) {
         _gwState = 1;
         _gwTicks = preFrames;
         _gwKey(true);
@@ -1434,6 +1523,12 @@ class AudioEngine {
           _gwState = 3;
           _gwTicks = postFrames;
         }
+      } else if (_announcing) {
+        _playPauseAnnouncement(out);
+        if (!_announcing) {
+          _gwState = 3;
+          _gwTicks = postFrames;
+        }
       } else {
         final gain = state.gwOutGain;
         for (var i = 0; i < _frame && _fifo.isNotEmpty; i++) {
@@ -1445,11 +1540,13 @@ class AudioEngine {
         if (!hasTalker && _fifo.isEmpty) {
           _gwState = 3;
           _gwTicks = postFrames;
+          _pauseGuard.end();
         }
       }
     } else {
       if (primed) {
         _gwState = 2;
+        _pauseGuard.start();
       } else if (--_gwTicks <= 0) {
         _gwKey(false);
         _gwState = 0;

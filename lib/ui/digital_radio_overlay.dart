@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import '../services/external_audio_port.dart';
 import '../services/packet_radio_service.dart';
 import '../services/sstv_modem.dart';
+import '../services/sstv_repeater.dart';
 import '../services/sstv_service.dart';
 import '../state/radio_controller.dart';
 import 'sstv_camera_dialog.dart';
@@ -251,6 +252,7 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
               ),
             ],
           ),
+          _repeaterRow(service),
           const SizedBox(height: 4),
           if (service.sending || service.receiving || service.decoding)
             LinearProgressIndicator(
@@ -621,6 +623,78 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
       SnackBar(
         content: Text(error.toString()),
         duration: const Duration(seconds: 4),
+      ),
+    );
+  }
+
+  /// SSTV-Repeater: zuletzt empfangenes Bild im Intervall erneut senden
+  Widget _repeaterRow(SstvService service) {
+    final repeater = service.repeater;
+    return SizedBox(
+      height: 26,
+      child: Row(
+        children: [
+          SizedBox(
+            width: 26,
+            child: Checkbox(
+              value: repeater.enabled,
+              visualDensity: VisualDensity.compact,
+              activeColor: const Color(0xFFFFC666),
+              checkColor: const Color(0xFF21150F),
+              side: const BorderSide(color: Color(0xFF9B7048)),
+              onChanged: (value) => service.setRepeaterEnabled(value ?? false),
+            ),
+          ),
+          const SizedBox(width: 4),
+          const Text(
+            'REPEATER',
+            style: TextStyle(
+              color: Color(0xFFE9C99C),
+              fontWeight: FontWeight.w800,
+              fontSize: 9,
+            ),
+          ),
+          const SizedBox(width: 8),
+          DropdownButton<int>(
+            value: repeater.intervalMinutes,
+            isDense: true,
+            dropdownColor: const Color(0xFF352116),
+            style: const TextStyle(color: Color(0xFFFFE1B4), fontSize: 10),
+            underline: const SizedBox.shrink(),
+            items: [
+              for (final minutes in SstvRepeater.intervalOptions)
+                DropdownMenuItem(
+                  value: minutes,
+                  child: Text(
+                    minutes < 60
+                        ? 'alle $minutes Min.'
+                        : 'alle ${minutes ~/ 60} Std.',
+                  ),
+                ),
+            ],
+            onChanged: (minutes) {
+              if (minutes != null) service.setRepeaterInterval(minutes);
+            },
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              repeater.enabled
+                  ? repeater.status
+                  : service.repeaterHasImage
+                  ? 'Sendet das zuletzt empfangene Bild erneut'
+                  : 'Sendet das zuletzt empfangene Bild erneut · noch keins',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: repeater.enabled
+                    ? const Color(0xFFFFC666)
+                    : const Color(0xFFBAA084),
+                fontSize: 9,
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

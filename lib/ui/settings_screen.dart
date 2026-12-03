@@ -1006,6 +1006,13 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             },
           ),
           if (_gwHint != null) _small(_gwHint!, color: CbColors.accentRed),
+          _switchRow(
+            'Sprechpausen einhalten',
+            'Meldet sich zwischendurch kurz, wenn Durchgänge ohne Pause '
+                'direkt hintereinander folgen.',
+            r.gwPauseGuard,
+            r.setGwPauseGuard,
+          ),
           const SizedBox(height: 8),
           const Text('Anschlussart', style: TextStyle(fontSize: 16)),
           const SizedBox(height: 4),

@@ -102,7 +102,7 @@ void main() {
     }
     // Bestand des bisherigen Menues (Windows-Bereiche eingeschlossen)
     expect(total, {
-      'Switch': 10,
+      'Switch': 11,
       'Slider': 9,
       'Checkbox': 1,
       'Radio': 17,

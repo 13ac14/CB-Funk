@@ -217,6 +217,9 @@ class RadioController extends ChangeNotifier
   bool gwUseDtr = false; // false = RTS
   String gwHidKey = '';
   int gwHidGpio = 3;
+
+  /// Gateway: bei Durchgaengen ohne Pause kurz ansagen (Kanal 24/25 nie)
+  bool gwPauseGuard = false;
   String gwInputId = '';
   @override
   String gwOutputId = '';
@@ -492,6 +495,7 @@ class RadioController extends ChangeNotifier
     gwUseDtr = _readPreference<bool>(p, 'gwDtr', false);
     gwHidKey = _readPreference<String>(p, 'gwHid', '');
     gwHidGpio = _readPreference<int>(p, 'gwGpio', 3).clamp(1, 4);
+    gwPauseGuard = _readPreference<bool>(p, 'gwPauseGuard', false);
     gwInputId = _readPreference<String>(p, 'gwInput', '');
     if (Platform.isWindows) {
       gwOutputId = _readPreference<String>(p, 'gwOutput', '');
@@ -555,6 +559,7 @@ class RadioController extends ChangeNotifier
       _changed();
       unawaited(_setBackgroundAudio(power));
       if (Platform.isWindows) unawaited(_applyGatewayOutputDevice());
+      _applyPauseGuard();
       if (shareLocation) _startLocationUpdates();
       _applyAprs();
       if (Platform.isWindows) unawaited(zello.load());
@@ -621,6 +626,7 @@ class RadioController extends ChangeNotifier
     'gwDtr': gwUseDtr,
     'gwHid': gwHidKey,
     'gwGpio': gwHidGpio,
+    'gwPauseGuard': gwPauseGuard,
     'gwInput': gwInputId,
     if (Platform.isWindows) 'gwOutput': gwOutputId,
     for (final a in KeyAction.values) 'key_${a.name}': keys.idFor(a),
@@ -1214,6 +1220,47 @@ class RadioController extends ChangeNotifier
   }
 
   void gatewayTest() => audio.gatewayTest();
+
+  /// Haken "Sprechpausen einhalten" im Gateway-Bereich
+  void setGwPauseGuard(bool value) {
+    if (gwPauseGuard == value) return;
+    gwPauseGuard = value;
+    AppLogger.info(
+      'GATEWAY',
+      'Sprechpausen einhalten: ${value ? 'an' : 'aus'}',
+    );
+    _save();
+    _applyPauseGuard();
+    _changed();
+  }
+
+  bool _pauseClipLoaded = false;
+
+  void _applyPauseGuard() {
+    audio.gwPauseGuard = gwPauseGuard;
+    if (!gwPauseGuard || _pauseClipLoaded) return;
+    _pauseClipLoaded = true;
+    unawaited(
+      rootBundle
+          .load('assets/audio/gateway_pause.wav')
+          .then((data) {
+            final ok = audio.loadPauseAnnouncement(
+              data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+            );
+            if (!ok) {
+              AppLogger.warn('GATEWAY', 'Sprechpausen-Ansage: falsches Format');
+            }
+          })
+          .catchError((Object error) {
+            _pauseClipLoaded = false;
+            AppLogger.warn(
+              'GATEWAY',
+              'Sprechpausen-Ansage nicht ladbar',
+              error,
+            );
+          }),
+    );
+  }
 
   // ---------- Papagei ----------
   void toggleParrot() {

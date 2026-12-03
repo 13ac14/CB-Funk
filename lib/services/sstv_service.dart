@@ -5,15 +5,18 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../audio/audio_engine.dart';
 import '../audio/audio_packet.dart';
 import '../audio/mulaw.dart';
 import '../config/app_config.dart';
 import '../state/radio_controller.dart';
+import 'mqtt_service.dart';
 import 'external_audio_port.dart';
 import 'sstv_audio_receiver.dart';
 import 'sstv_image_store.dart';
+import 'sstv_repeater.dart';
 import 'sstv_modem.dart';
 import 'sstv_overlay.dart';
 import 'app_logger.dart';
@@ -26,6 +29,103 @@ class SstvService extends ChangeNotifier {
     _gatewaySubscription = radio.digitalPcmStream.listen(_onGatewayAudio);
     unawaited(_loadInitialRecent());
     unawaited(audio.load());
+    unawaited(_loadRepeaterInterval());
+    _repeaterTimer = Timer.periodic(const Duration(seconds: 15), (_) async {
+      if (await repeater.tick()) _notify();
+    });
+  }
+
+  // ------------------------------------------------------------ Repeater
+
+  /// Sendet das zuletzt empfangene Bild in festem Abstand erneut (aus nach
+  /// jedem Programmstart; das Intervall wird gespeichert).
+  late final SstvRepeater repeater = SstvRepeater(
+    isBusy: _repeaterBusy,
+    lastImage: () => _lastReceived,
+    send: _sendRepeat,
+  );
+  Timer? _repeaterTimer;
+  RepeaterImage? _lastReceived;
+  static const String _repeaterIntervalKey = 'sstvRepeaterMinutes';
+
+  /// Hat der Repeater ein Bild zum erneuten Senden?
+  bool get repeaterHasImage => _lastReceived != null;
+
+  void setRepeaterEnabled(bool value) {
+    repeater.setEnabled(value);
+    AppLogger.info(
+      'SSTV',
+      'Repeater ${value ? 'an (alle ${repeater.intervalMinutes} min)' : 'aus'}',
+    );
+    _notify();
+  }
+
+  void setRepeaterInterval(int minutes) {
+    repeater.setInterval(minutes);
+    unawaited(
+      SharedPreferences.getInstance()
+          .then((p) => p.setInt(_repeaterIntervalKey, minutes))
+          .catchError((Object _) => false),
+    );
+    _notify();
+  }
+
+  Future<void> _loadRepeaterInterval() async {
+    try {
+      final minutes = (await SharedPreferences.getInstance()).getInt(
+        _repeaterIntervalKey,
+      );
+      if (minutes != null && !_isDisposed) {
+        repeater.setInterval(minutes);
+        _notify();
+      }
+    } catch (_) {}
+  }
+
+  /// Kanal frei? Nur senden, wenn das SSTV-Fenster offen ist, Kanal 25
+  /// gewaehlt, das Netz verbunden und niemand sendet oder empfaengt.
+  bool _repeaterBusy() =>
+      !active ||
+      !channelReady ||
+      sending ||
+      loadingImage ||
+      receiving ||
+      decoding ||
+      _externalActive ||
+      radio.transmitting ||
+      radio.digitalTransmitActive ||
+      radio.audio.rxActive ||
+      radio.mqtt.state != LinkState.online;
+
+  /// Empfangenes Bild unveraendert erneut senden (ohne zusaetzliche
+  /// Einblendung, damit Rufzeichen/Uhrzeit des Absenders erhalten bleiben).
+  Future<void> _sendRepeat(RepeaterImage image) async {
+    final mode = image.$2 ?? selectedMode;
+    sending = true;
+    progress = 0;
+    status = 'Repeater: sende letztes Bild erneut (${mode.label}) …';
+    lastError = null;
+    _notify();
+    try {
+      await radio.transmitDigitalAudio(
+        mode: AudioPacket.sstvLinearPcmModulation,
+        requiredChannel: 25,
+        frames: audio.tee(
+          SstvModem.encodeImage(
+            image.$1,
+            mode,
+            onProgress: (value) {
+              progress = value;
+              _notify();
+            },
+          ),
+        ),
+      );
+      AppLogger.info('SSTV', 'Repeater: Bild erneut gesendet (${mode.label})');
+    } finally {
+      sending = false;
+      _notify();
+    }
   }
 
   /// Soundkarte fuer SSTV: RX-Eingang (Empfang) und TX-Ausgang (Senden)
@@ -289,6 +389,12 @@ class SstvService extends ChangeNotifier {
   Future<void> _loadInitialRecent() async {
     try {
       await refreshRecent();
+      for (final file in recentImages) {
+        if (file.path.endsWith('_rx.png')) {
+          _lastReceived ??= (await file.readAsBytes(), null);
+          break;
+        }
+      }
     } catch (error) {
       lastError = error;
       status = 'Lokale SSTV-Bilder nicht verfügbar';
@@ -482,7 +588,10 @@ class SstvService extends ChangeNotifier {
         _notify();
         return;
       }
-      await store.saveFrame(frame, sent: false);
+      final saved = await store.saveFrame(frame, sent: false);
+      try {
+        _lastReceived = (await saved.readAsBytes(), mode);
+      } catch (_) {}
       await refreshRecent();
       progress = 1;
       status = analog
@@ -519,6 +628,7 @@ class SstvService extends ChangeNotifier {
     _controlSubscription?.cancel();
     _gatewaySubscription?.cancel();
     audio.dispose();
+    _repeaterTimer?.cancel();
     liveImage?.dispose();
     liveImage = null;
     super.dispose();
