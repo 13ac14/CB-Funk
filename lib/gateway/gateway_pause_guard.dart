@@ -1,12 +1,18 @@
 /// Sprechpausen-Waechter fuer den Gateway-Betrieb.
 ///
-/// Zaehlt Durchgaenge (Funk -> Netz und Netz -> Funk), die ohne echte Pause
-/// direkt aufeinander folgen. Folgen mehrere so dicht hintereinander, wird
-/// einmalig eine kurze Ansage faellig, damit angeschlossene Funkgeraete
-/// abfallen koennen und nicht ueberhitzen. Danach ist fuer [cooldown] Ruhe.
+/// Ueberwacht dauerhaft die Durchgaenge (Funk -> Netz und Netz -> Funk).
+/// Folgen mehrere ohne echte Pause direkt aufeinander, wird eine kurze
+/// Ansage faellig, damit angeschlossene Funkgeraete abfallen koennen und
+/// nicht ueberhitzen. Das wiederholt sich, solange weiter ohne Pause
+/// gesprochen wird - aber nie oefter als alle [announcementGap], nie
+/// mitten in einen Durchgang und nie ohne neue Durchgaenge (keine
+/// Endlosschleife: die Ansage selbst zaehlt nicht als Durchgang).
 class GatewayPauseGuard {
-  GatewayPauseGuard({DateTime Function()? clock})
-    : _now = clock ?? DateTime.now;
+  GatewayPauseGuard({
+    DateTime Function()? clock,
+    this.announcementGap = defaultAnnouncementGap,
+    this.log,
+  }) : _now = clock ?? DateTime.now;
 
   /// Kuerzere Pausen zwischen zwei Durchgaengen gelten als "ohne Pause"
   static const Duration minimumPause = Duration(seconds: 3);
@@ -15,19 +21,27 @@ class GatewayPauseGuard {
   /// (2 = drei Durchgaenge direkt hintereinander)
   static const int backToBackLimit = 2;
 
-  /// Nach einer Ansage fruehestens wieder nach
-  static const Duration cooldown = Duration(minutes: 10);
+  /// Mindestabstand zwischen zwei Ansagen
+  static const Duration defaultAnnouncementGap = Duration(minutes: 2);
 
   /// Ansage erst, wenn der Kanal so lange frei ist
   static const Duration quietBeforeAnnouncement = Duration(milliseconds: 400);
 
   final DateTime Function() _now;
 
+  /// Mindestabstand zwischen zwei Ansagen (fuer Tests verkuerzbar)
+  Duration announcementGap;
+
+  /// Debug-Ausgabe fuers Log
+  void Function(String message)? log;
+
   bool _active = false;
   DateTime? _lastEnd;
   DateTime? _lastAnnouncement;
   int _streak = 0;
   bool _pending = false;
+  bool _gapNoticeLogged = false;
+  int _announcements = 0;
 
   /// Laeuft gerade ein Durchgang?
   bool get active => _active;
@@ -35,21 +49,45 @@ class GatewayPauseGuard {
   /// Ansage vorgemerkt (wird gespielt, sobald der Kanal kurz frei ist)
   bool get pending => _pending;
 
+  /// Durchgaenge ohne Pause in Folge (seit der letzten Ansage/Pause)
+  int get streak => _streak;
+
+  /// Anzahl gespielter Ansagen seit dem Start
+  int get announcements => _announcements;
+
   /// Ein Durchgang beginnt.
   void start() {
     if (_active) return;
     _active = true;
     final now = _now();
     final lastEnd = _lastEnd;
-    if (lastEnd != null && now.difference(lastEnd) < minimumPause) {
+    final gap = lastEnd == null ? null : now.difference(lastEnd);
+    if (gap != null && gap < minimumPause) {
       _streak++;
     } else {
       _streak = 0;
     }
+    log?.call(
+      'Durchgang beginnt · Pause davor '
+      '${gap == null ? '–' : '${(gap.inMilliseconds / 1000).toStringAsFixed(1)} s'}'
+      ' · ohne Pause in Folge: $_streak',
+    );
+    if (_streak < backToBackLimit || _pending) return;
     final last = _lastAnnouncement;
-    if (_streak >= backToBackLimit &&
-        (last == null || now.difference(last) >= cooldown)) {
+    final sinceLast = last == null ? null : now.difference(last);
+    if (sinceLast == null || sinceLast >= announcementGap) {
       _pending = true;
+      _gapNoticeLogged = false;
+      log?.call(
+        'Sprechpausen fehlen: Ansage vorgemerkt (nach diesem Durchgang)',
+      );
+    } else if (!_gapNoticeLogged) {
+      _gapNoticeLogged = true;
+      final wait = announcementGap - sinceLast;
+      log?.call(
+        'Sprechpausen fehlen weiter: nächste Ansage frühestens in '
+        '${wait.inSeconds} s (Mindestabstand)',
+      );
     }
   }
 
@@ -69,18 +107,27 @@ class GatewayPauseGuard {
         _now().difference(lastEnd) >= quietBeforeAnnouncement;
   }
 
-  /// Die Ansage wurde gespielt.
+  /// Die Ansage wurde gespielt. Fuer die naechste muessen wieder mehrere
+  /// Durchgaenge ohne Pause folgen.
   void announced() {
     _pending = false;
     _streak = 0;
     _lastAnnouncement = _now();
+    _announcements++;
+    log?.call(
+      'Ansage gespielt (Nr. $_announcements) · Überwachung läuft weiter, '
+      'nächste frühestens in ${announcementGap.inSeconds} s',
+    );
   }
 
+  /// Zaehlung zuruecksetzen (Haken umgeschaltet, Kanal 24/25, Gateway aus).
+  /// Der Mindestabstand zur letzten Ansage bleibt bestehen.
   void reset() {
     _active = false;
     _lastEnd = null;
     _streak = 0;
     _pending = false;
+    _gapNoticeLogged = false;
   }
 }
 

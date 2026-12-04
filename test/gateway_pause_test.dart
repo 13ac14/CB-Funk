@@ -42,7 +42,7 @@ void main() {
       expect(guard.pending, isFalse);
     });
 
-    test('Drei Durchgänge ohne Pause: Ansage einmalig fällig', () {
+    test('Drei Durchgänge ohne Pause: Ansage fällig, sobald Kanal frei', () {
       pass(seconds: 5, pauseAfter: 0.8);
       pass(seconds: 5, pauseAfter: 0.8);
       expect(guard.pending, isFalse);
@@ -54,16 +54,83 @@ void main() {
       expect(guard.shouldAnnounce, isTrue);
       guard.announced();
       expect(guard.pending, isFalse);
-      // Danach 10 Minuten Ruhe, auch wenn es so weitergeht
-      for (var i = 0; i < 20; i++) {
+      expect(guard.announcements, 1);
+    });
+
+    test('Wird weiter ohne Pause gesprochen, kommt die Ansage erneut '
+        '(frühestens nach 2 Minuten)', () {
+      for (var i = 0; i < 3; i++) {
+        pass(seconds: 5, pauseAfter: 0.5);
+      }
+      guard.announced();
+      // Weiter ohne Pause, aber innerhalb des Mindestabstands: noch nicht
+      for (var i = 0; i < 15; i++) {
         pass(seconds: 5, pauseAfter: 0.5);
       }
       expect(guard.pending, isFalse);
-      now = now.add(const Duration(minutes: 9));
+      // Nach Ablauf des Mindestabstands: beim naechsten Durchgang vorgemerkt
+      now = now.add(const Duration(seconds: 30));
+      pass(seconds: 5, pauseAfter: 0.5);
+      // (30 s Pause davor zaehlen als echte Pause -> Zaehlung neu)
+      expect(guard.pending, isFalse);
+      pass(seconds: 5, pauseAfter: 0.5);
+      pass(seconds: 5, pauseAfter: 0.5);
+      expect(guard.pending, isTrue);
+      now = now.add(const Duration(milliseconds: 400));
+      expect(guard.shouldAnnounce, isTrue);
+      guard.announced();
+      expect(guard.announcements, 2);
+    });
+
+    test('Später neue Stationen ohne Pause: Ansage erneut', () {
+      for (var i = 0; i < 3; i++) {
+        pass(seconds: 5, pauseAfter: 0.5);
+      }
+      guard.announced();
+      // Danach normaler Betrieb mit Pausen
+      for (var i = 0; i < 6; i++) {
+        pass(seconds: 10, pauseAfter: 5);
+      }
+      expect(guard.pending, isFalse);
+      // 20 Minuten Ruhe, dann wieder ohne Pause
+      now = now.add(const Duration(minutes: 20));
       for (var i = 0; i < 3; i++) {
         pass(seconds: 5, pauseAfter: 0.5);
       }
       expect(guard.pending, isTrue);
+    });
+
+    test('Keine Endlosschleife: ohne neue Durchgänge keine weitere Ansage', () {
+      for (var i = 0; i < 3; i++) {
+        pass(seconds: 5, pauseAfter: 0.5);
+      }
+      guard.announced();
+      now = now.add(const Duration(hours: 1));
+      expect(guard.pending, isFalse);
+      expect(guard.shouldAnnounce, isFalse);
+      // Ein einzelner Durchgang danach reicht auch nicht
+      pass(seconds: 5, pauseAfter: 0.5);
+      expect(guard.pending, isFalse);
+    });
+
+    test('Log-Ausgaben: Durchgänge, Vormerken, Mindestabstand, Ansage', () {
+      final lines = <String>[];
+      guard.log = lines.add;
+      for (var i = 0; i < 3; i++) {
+        pass(seconds: 5, pauseAfter: 0.5);
+      }
+      guard.announced();
+      for (var i = 0; i < 4; i++) {
+        pass(seconds: 5, pauseAfter: 0.5);
+      }
+      expect(
+        lines.where((l) => l.startsWith('Durchgang beginnt')),
+        hasLength(7),
+      );
+      expect(lines, contains(contains('Ansage vorgemerkt')));
+      expect(lines, contains(contains('Ansage gespielt (Nr. 1)')));
+      // Hinweis auf den Mindestabstand nur einmal, nicht bei jedem Durchgang
+      expect(lines.where((l) => l.contains('Mindestabstand')), hasLength(1));
     });
 
     test('Eine echte Pause dazwischen setzt die Zählung zurück', () {
@@ -117,41 +184,13 @@ void main() {
       required int pauseMs,
     }) async {
       engine.gwPauseGuard = pauseGuard;
-      output.clear();
-      var seq = 0;
-      // Jeder Sprecher 0,6 s, danach [pauseMs] bis zum naechsten
-      for (var t = 0; t < talkers; t++) {
-        for (var f = 0; f < 30; f++) {
-          engine.debugReceive(
-            AudioPacket(
-              sender: 1000 + t,
-              channel: 11,
-              modulation: 0,
-              antennaDb: 0,
-              seq: seq++,
-              payload: Uint8List.fromList([
-                for (var i = 0; i < 160; i++)
-                  MuLaw.encode(
-                    (math.sin(2 * math.pi * 700 * i / 8000) * 6000).round(),
-                  ),
-              ]),
-            ).toBytes(),
-          );
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          engine.debugTick();
-        }
-        for (var w = 0; w < pauseMs ~/ 20; w++) {
-          await Future<void>.delayed(const Duration(milliseconds: 20));
-          engine.debugTick();
-        }
-      }
-      // Nachlauf, Platz fuer die Ansage
-      for (var w = 0; w < (clip.length ~/ 160) + 80; w++) {
-        await Future<void>.delayed(const Duration(milliseconds: 20));
-        engine.debugTick();
-      }
-      // Ansage im Ausgang wiederfinden (Ausgangspegel 1.0)
-      return _find(output, clip.sublist(4000, 4400));
+      return _runPasses(
+        engine,
+        output,
+        clip,
+        talkers: talkers,
+        pauseMs: pauseMs,
+      );
     }
 
     // Haken aus: keine Ansage
@@ -168,6 +207,92 @@ void main() {
     expect(await run(pauseGuard: true, talkers: 3, pauseMs: 400), -1);
     await engine.stopGateway();
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test(
+    'Gateway: weiter ohne Pause → zweite Ansage, ohne neue Durchgänge keine',
+    () async {
+      final engine = AudioEngine(MqttService(), _State(channel: 11));
+      final bytes = File('assets/audio/gateway_pause.wav').readAsBytesSync();
+      expect(engine.loadPauseAnnouncement(bytes), isTrue);
+      final clip = parseWavPcm16Mono8k(bytes)!;
+      final output = <int>[];
+      engine
+        ..debugOutput = output.addAll
+        ..gwPauseGuard = true;
+      // Mindestabstand fuer den Test verkuerzen (sonst 2 Minuten)
+      engine.debugPauseGuard.announcementGap = const Duration(seconds: 1);
+      final log = <String>[];
+      final originalLog = engine.debugPauseGuard.log;
+      engine.debugPauseGuard.log = (m) {
+        log.add(m);
+        originalLog?.call(m);
+      };
+
+      expect(
+        await _runPasses(engine, output, clip, talkers: 3, pauseMs: 400),
+        greaterThan(0),
+      );
+      // Ohne neue Durchgaenge: keine weitere Ansage (keine Endlosschleife)
+      expect(
+        await _runPasses(engine, output, clip, talkers: 0, pauseMs: 0),
+        -1,
+      );
+      // Weiter ohne Pause: Ansage erneut
+      expect(
+        await _runPasses(engine, output, clip, talkers: 3, pauseMs: 400),
+        greaterThan(0),
+      );
+      expect(engine.debugPauseGuard.announcements, 2);
+      expect(log, contains(contains('Ansage gespielt (Nr. 2)')));
+      await engine.stopGateway();
+    },
+    timeout: const Timeout(Duration(minutes: 3)),
+  );
+}
+
+/// Spielt [talkers] Netz-Durchgaenge (je 0,6 s, danach [pauseMs]) durch das
+/// Gateway und sucht die Ansage im Ausgang (Position oder -1).
+Future<int> _runPasses(
+  AudioEngine engine,
+  List<int> output,
+  List<int> clip, {
+  required int talkers,
+  required int pauseMs,
+}) async {
+  output.clear();
+  var seq = 0;
+  for (var t = 0; t < talkers; t++) {
+    for (var f = 0; f < 30; f++) {
+      engine.debugReceive(
+        AudioPacket(
+          sender: 1000 + t,
+          channel: 11,
+          modulation: 0,
+          antennaDb: 0,
+          seq: seq++,
+          payload: Uint8List.fromList([
+            for (var i = 0; i < 160; i++)
+              MuLaw.encode(
+                (math.sin(2 * math.pi * 700 * i / 8000) * 6000).round(),
+              ),
+          ]),
+        ).toBytes(),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      engine.debugTick();
+    }
+    for (var w = 0; w < pauseMs ~/ 20; w++) {
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      engine.debugTick();
+    }
+  }
+  // Nachlauf, Platz fuer die Ansage
+  for (var w = 0; w < (clip.length ~/ 160) + 80; w++) {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    engine.debugTick();
+  }
+  // Ansage im Ausgang wiederfinden (Ausgangspegel 1.0)
+  return _find(output, clip.sublist(4000, 4400));
 }
 
 int _find(List<int> haystack, List<int> needle) {

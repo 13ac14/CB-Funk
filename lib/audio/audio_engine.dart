@@ -1033,10 +1033,20 @@ class AudioEngine {
     if (value == _gwPauseGuard) return;
     _gwPauseGuard = value;
     _pauseGuard.reset();
+    AppLogger.info(
+      'GW-PAUSE',
+      'Überwachung ${value ? 'aktiv' : 'aus'} (Kanal ${state.channel})',
+    );
   }
 
   bool _gwPauseGuard = false;
-  final GatewayPauseGuard _pauseGuard = GatewayPauseGuard();
+  final GatewayPauseGuard _pauseGuard = GatewayPauseGuard(
+    log: (message) => AppLogger.info('GW-PAUSE', message),
+  );
+
+  /// Nur fuer Tests: Sprechpausen-Waechter (z. B. Mindestabstand verkuerzen)
+  @visibleForTesting
+  GatewayPauseGuard get debugPauseGuard => _pauseGuard;
   Int16List? _pauseClip;
   int _pausePos = -1; // -1 = keine Ansage aktiv
 
@@ -1492,7 +1502,17 @@ class AudioEngine {
 
     if (_gwState == 0) {
       // Nicht erlaubt (Haken aus, Kanal 24/25): nichts vormerken
-      if (!_pauseAllowed && _pauseGuard.pending) _pauseGuard.reset();
+      if (!_pauseAllowed && _pauseGuard.pending) {
+        AppLogger.info(
+          'GW-PAUSE',
+          'Vorgemerkte Ansage verworfen (${!gwPauseGuard
+              ? 'Haken aus'
+              : _pauseClip == null
+              ? 'Ansage nicht geladen'
+              : 'Kanal ${state.channel} ausgenommen'})',
+        );
+        _pauseGuard.reset();
+      }
       if (!primed &&
           !testing &&
           !_voxOpen &&
