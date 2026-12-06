@@ -17,7 +17,9 @@ import 'widgets/knob.dart';
 import 'widgets/lcd_display.dart';
 import 'widgets/radio_button.dart';
 import '../services/packet_radio_service.dart';
+import '../services/meshtastic/mesh_service.dart';
 import '../services/sstv_service.dart';
+import 'meshtastic_overlay.dart';
 
 class RadioScreen extends StatefulWidget {
   const RadioScreen({super.key});
@@ -32,6 +34,10 @@ class _RadioScreenState extends State<RadioScreen> {
   SstvService? _sstvService;
   PacketRadioService? _packetRadioService;
 
+  /// Meshtastic-Chat (Windows): eigener Dienst, unabhaengig vom Funkbetrieb
+  MeshService? _meshService;
+  bool _meshOpen = false;
+
   @override
   void initState() {
     super.initState();
@@ -39,6 +45,7 @@ class _RadioScreenState extends State<RadioScreen> {
       final radio = context.read<RadioController>();
       _sstvService = SstvService(radio);
       _packetRadioService = PacketRadioService(radio);
+      _meshService = MeshService()..load();
     }
   }
 
@@ -46,6 +53,7 @@ class _RadioScreenState extends State<RadioScreen> {
   void dispose() {
     _sstvService?.dispose();
     _packetRadioService?.dispose();
+    _meshService?.dispose();
     super.dispose();
   }
 
@@ -156,6 +164,11 @@ class _RadioScreenState extends State<RadioScreen> {
                 sstv: _sstvService!,
                 packet: _packetRadioService!,
                 onClose: _closeDigital,
+              ),
+            if (Platform.isWindows && _meshOpen && _meshService != null)
+              MeshtasticOverlay(
+                service: _meshService!,
+                onClose: () => setState(() => _meshOpen = false),
               ),
           ],
         ),
@@ -831,6 +844,12 @@ class _RadioScreenState extends State<RadioScreen> {
               () => _openDigital(r, DigitalOverlayMode.packet),
               active: _digitalOverlay == DigitalOverlayMode.packet,
             ),
+            if (_meshService != null)
+              key(
+                'MESH',
+                () => setState(() => _meshOpen = !_meshOpen),
+                active: _meshOpen,
+              ),
           ]),
       ],
     );

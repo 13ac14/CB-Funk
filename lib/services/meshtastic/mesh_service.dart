@@ -1,0 +1,647 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../app_logger.dart';
+import 'mesh_connection.dart';
+import 'mesh_history.dart';
+import 'mesh_proto.dart';
+import 'mesh_scanner.dart';
+
+enum MeshState { off, connecting, connected, failed }
+
+/// Stand einer selbst gesendeten Nachricht (nur fuer diese Sitzung)
+enum MeshDeliveryState {
+  /// an die Node geschickt, noch keine Rueckmeldung
+  sending,
+
+  /// Node hat sie in die Sendewarteschlange uebernommen
+  queued,
+
+  /// Quittung aus dem Mesh erhalten
+  delivered,
+
+  /// Node oder Mesh meldet einen Fehler
+  failed,
+}
+
+class MeshDelivery {
+  const MeshDelivery(this.state, [this.text = '']);
+  final MeshDeliveryState state;
+
+  /// Anzeigetext, z. B. "✓ im Mesh weitergesendet"
+  final String text;
+}
+
+class MeshNode {
+  const MeshNode({
+    required this.num,
+    required this.longName,
+    required this.shortName,
+    this.hopsAway,
+  });
+  final int num;
+  final String longName;
+  final String shortName;
+  final int? hopsAway;
+
+  String get label {
+    if (longName.isNotEmpty) return longName;
+    if (shortName.isNotEmpty) return shortName;
+    return meshNodeId(num);
+  }
+}
+
+class MeshChannel {
+  const MeshChannel({
+    required this.index,
+    required this.name,
+    required this.primary,
+  });
+  final int index;
+  final String name;
+  final bool primary;
+}
+
+/// Unterhaltung: ein Kanal oder Direktnachrichten mit einer Station
+@immutable
+class MeshConversation {
+  const MeshConversation.channel(int index) : channel = index, peer = null;
+  const MeshConversation.direct(int node) : peer = node, channel = null;
+
+  final int? channel;
+  final int? peer;
+
+  bool get isDirect => peer != null;
+
+  String get key => isDirect ? 'dm:$peer' : 'ch:$channel';
+
+  @override
+  bool operator ==(Object other) =>
+      other is MeshConversation && other.key == key;
+
+  @override
+  int get hashCode => key.hashCode;
+}
+
+/// Meshtastic-Chat ueber die Node im Heimnetz (TCP 4403).
+class MeshService extends ChangeNotifier {
+  MeshService({
+    MeshHistory? history,
+    MeshScanner? scanner,
+    this.port = 4403,
+    this.connectTimeout = const Duration(seconds: 6),
+    this.configTimeout = const Duration(seconds: 15),
+    this.retryDelays = const [
+      Duration(seconds: 10),
+      Duration(seconds: 30),
+      Duration(seconds: 60),
+    ],
+  }) : _history = history ?? MeshHistory(),
+       scanner = scanner ?? MeshScanner();
+
+  static const String _hostKey = 'meshNodeHost';
+  static const String _autoKey = 'meshAutoConnect';
+
+  final MeshHistory _history;
+  final MeshScanner scanner;
+  final int port;
+  final Duration connectTimeout;
+  final Duration configTimeout;
+
+  /// Wartezeiten fuer automatisches Wiederverbinden (letzte wiederholt)
+  final List<Duration> retryDelays;
+
+  // ---- Einstellungen ----
+  String host = '';
+  bool autoConnect = false;
+
+  // ---- Zustand ----
+  MeshState state = MeshState.off;
+  String status = 'Nicht verbunden';
+  MeshNode? myNode;
+  String presetName = '';
+  final Map<int, MeshNode> nodes = <int, MeshNode>{};
+  List<MeshChannel> channels = const <MeshChannel>[];
+  final List<MeshMessage> messages = <MeshMessage>[];
+  MeshConversation selected = const MeshConversation.channel(0);
+  final Map<MeshConversation, int> unread = <MeshConversation, int>{};
+
+  /// Rueckmeldungen zu eigenen Nachrichten (Paket-ID -> Stand)
+  final Map<int, MeshDelivery> delivery = <int, MeshDelivery>{};
+
+  // ---- Scan ----
+  bool scanning = false;
+  double scanProgress = 0;
+  List<String> scanResults = const <String>[];
+
+  MeshConnection? _connection;
+  String? _connectedAddress;
+  bool _wanted = false;
+  int _attempt = 0;
+  Timer? _retry;
+  bool _disposed = false;
+  bool _loaded = false;
+  final math.Random _random = math.Random();
+
+  int? get myNodeNum => myNode?.num;
+  bool get connected => state == MeshState.connected;
+
+  /// Einstellungen und Verlauf laden, ggf. automatisch verbinden
+  Future<void> load() async {
+    try {
+      final p = await SharedPreferences.getInstance();
+      host = p.getString(_hostKey) ?? '';
+      autoConnect = p.getBool(_autoKey) ?? false;
+    } catch (_) {}
+    try {
+      messages
+        ..clear()
+        ..addAll(await _history.load());
+    } catch (e) {
+      AppLogger.warn('MESH', 'Verlauf nicht lesbar', e);
+    }
+    _loaded = true;
+    if (host.isEmpty) {
+      status = 'Noch keine Node-IP eingetragen';
+    } else if (autoConnect) {
+      unawaited(connect());
+    }
+    _notify();
+  }
+
+  void setHost(String value) {
+    final next = value.trim();
+    if (next == host) return;
+    host = next;
+    _persist((p) => p.setString(_hostKey, next));
+    if (state == MeshState.off || state == MeshState.failed) {
+      status = next.isEmpty
+          ? 'Noch keine Node-IP eingetragen'
+          : 'Nicht verbunden';
+    }
+    _notify();
+  }
+
+  void setAutoConnect(bool value) {
+    autoConnect = value;
+    _persist((p) => p.setBool(_autoKey, value));
+    _notify();
+  }
+
+  void _persist(Future<bool> Function(SharedPreferences p) write) {
+    unawaited(
+      SharedPreferences.getInstance()
+          .then(write)
+          .catchError((Object _) => false),
+    );
+  }
+
+  // ------------------------------------------------------------ Verbindung
+
+  /// Mit der eingetragenen Node verbinden (genau eine Verbindung)
+  Future<void> connect() async {
+    if (!_loaded || host.isEmpty) {
+      status = 'Noch keine Node-IP eingetragen';
+      state = MeshState.failed;
+      _notify();
+      return;
+    }
+    if (state == MeshState.connecting || state == MeshState.connected) return;
+    _wanted = true;
+    _retry?.cancel();
+    final target = host;
+    state = MeshState.connecting;
+    status = 'Verbinde mit $target …';
+    _notify();
+    final connection = MeshConnection(
+      host: target,
+      port: port,
+      connectTimeout: connectTimeout,
+      configTimeout: configTimeout,
+      log: (m) => AppLogger.info('MESH', m),
+    );
+    List<MeshEvent> setup;
+    try {
+      setup = await connection.open();
+    } on MeshConnectException catch (e) {
+      AppLogger.warn(
+        'MESH',
+        'Verbindung zu $target fehlgeschlagen: ${e.failure}',
+      );
+      _failed(_failureText(e.failure, target), retry: true);
+      return;
+    } catch (e) {
+      AppLogger.warn('MESH', 'Verbindung zu $target fehlgeschlagen', e);
+      _failed('Verbindung fehlgeschlagen: $e', retry: true);
+      return;
+    }
+    if (!_wanted || _disposed) {
+      await connection.close();
+      return;
+    }
+    _connection = connection;
+    _connectedAddress = connection.remoteAddress;
+    _attempt = 0;
+    nodes.clear();
+    final channelList = <MeshChannel>[];
+    for (final event in setup) {
+      _applySetup(event, channelList);
+    }
+    channelList.sort((a, b) => a.index.compareTo(b.index));
+    channels = channelList;
+    if (selected.channel != null &&
+        !channels.any((c) => c.index == selected.channel)) {
+      selected = MeshConversation.channel(
+        channels.isEmpty ? 0 : channels.first.index,
+      );
+    }
+    state = MeshState.connected;
+    status = 'Verbunden mit ${myNode?.label ?? target}';
+    AppLogger.info(
+      'MESH',
+      'Verbunden mit $target · ${nodes.length} Teilnehmer · '
+          '${channels.length} Kanäle',
+    );
+    connection.events.listen(_onEvent);
+    unawaited(
+      connection.done.then((failure) {
+        if (!identical(_connection, connection)) return;
+        _connection = null;
+        _connectedAddress = null;
+        if (failure == null) return;
+        AppLogger.warn('MESH', 'Verbindung zur Node verloren');
+        _failed('Verbindung zur Node verloren – verbinde neu …', retry: true);
+      }),
+    );
+    _notify();
+  }
+
+  /// Verbindung trennen (ohne automatisches Neuverbinden)
+  Future<void> disconnect() async {
+    _wanted = false;
+    _retry?.cancel();
+    final connection = _connection;
+    _connection = null;
+    _connectedAddress = null;
+    if (connection != null) await connection.close();
+    state = MeshState.off;
+    status = host.isEmpty ? 'Noch keine Node-IP eingetragen' : 'Getrennt';
+    AppLogger.info('MESH', 'Verbindung getrennt');
+    _notify();
+  }
+
+  void _failed(String text, {required bool retry}) {
+    state = MeshState.failed;
+    status = text;
+    if (retry && _wanted && !_disposed) {
+      final delay = retryDelays[math.min(_attempt, retryDelays.length - 1)];
+      _attempt++;
+      status = '$text · neuer Versuch in ${delay.inSeconds} s';
+      _retry?.cancel();
+      _retry = Timer(delay, () {
+        if (_wanted && !_disposed) unawaited(connect());
+      });
+    }
+    _notify();
+  }
+
+  static String _failureText(MeshFailure failure, String target) =>
+      switch (failure) {
+        MeshFailure.busy => 'Node belegt – ist ein anderes Programm verbunden?',
+        MeshFailure.unreachable =>
+          'Node $target nicht erreichbar – IP prüfen, gleiches WLAN?',
+        MeshFailure.refused =>
+          'Node $target lehnt ab – ist dort Meshtastic mit WLAN aktiv?',
+        MeshFailure.unknownHost => 'Name „$target“ nicht gefunden',
+        MeshFailure.lockdown =>
+          'Node ist gesperrt – erst in der Meshtastic-App freischalten',
+        MeshFailure.lost => 'Verbindung zur Node verloren',
+      };
+
+  void _applySetup(MeshEvent event, List<MeshChannel> channelList) {
+    switch (event) {
+      case MeshMyInfo(:final nodeNum):
+        myNode = MeshNode(num: nodeNum, longName: '', shortName: '');
+      case MeshNodeInfo():
+        _addNode(event);
+      case MeshChannelInfo(:final index, :final name, :final role):
+        if (role != 0) {
+          channelList.add(
+            MeshChannel(index: index, name: name, primary: role == 1),
+          );
+        }
+      case MeshLoraPreset(:final usePreset, :final preset):
+        presetName = usePreset ? meshPresetName(preset) : 'Eigene Funkwerte';
+      default:
+        break;
+    }
+  }
+
+  void _addNode(MeshNodeInfo info) {
+    final node = MeshNode(
+      num: info.num,
+      longName: info.longName,
+      shortName: info.shortName,
+      hopsAway: info.hopsAway,
+    );
+    nodes[info.num] = node;
+    if (info.num == myNode?.num) myNode = node;
+  }
+
+  void _onEvent(MeshEvent event) {
+    switch (event) {
+      case MeshTextPacket():
+        _onText(event);
+      case MeshNodeInfo():
+        _addNode(event);
+        _notify();
+      case MeshRebooted():
+        AppLogger.info('MESH', 'Node wurde neu gestartet');
+      case MeshQueueStatus():
+        _onQueueStatus(event);
+      case MeshRouting():
+        _onRouting(event);
+      default:
+        break;
+    }
+  }
+
+  static const String _deliveredByRecipient = '✓ zugestellt';
+
+  MeshMessage? _outgoing(int id) {
+    for (final m in messages.reversed) {
+      if (m.outgoing && m.id == id) return m;
+    }
+    return null;
+  }
+
+  void _onQueueStatus(MeshQueueStatus q) {
+    final current = delivery[q.packetId];
+    if (current == null) return; // nicht von uns
+    if (q.result != 0) {
+      delivery[q.packetId] = MeshDelivery(
+        MeshDeliveryState.failed,
+        '✗ Node nimmt nicht an (Code ${q.result})',
+      );
+      AppLogger.warn(
+        'MESH',
+        'Node hat Nachricht ${meshNodeId(q.packetId)} nicht angenommen '
+            '(Code ${q.result})',
+      );
+    } else if (current.state == MeshDeliveryState.sending) {
+      delivery[q.packetId] = const MeshDelivery(
+        MeshDeliveryState.queued,
+        'an Node übergeben …',
+      );
+      AppLogger.info(
+        'MESH',
+        'Node hat Nachricht ${meshNodeId(q.packetId)} angenommen '
+            '(Warteschlange ${q.free}/${q.maxLength} frei)',
+      );
+    }
+    _notify();
+  }
+
+  void _onRouting(MeshRouting r) {
+    final message = _outgoing(r.requestId);
+    if (message == null || !delivery.containsKey(r.requestId)) return;
+    final MeshDelivery result;
+    final direct = message.to != meshBroadcast;
+    final confirmedByRecipient = direct && r.from == message.to;
+    if (r.error == 0) {
+      result = MeshDelivery(
+        MeshDeliveryState.delivered,
+        confirmedByRecipient
+            ? _deliveredByRecipient
+            : r.viaMqtt
+            ? '✓ über MQTT-Server bestätigt'
+            : direct
+            ? '✓ weitergeleitet'
+            : '✓ im Mesh weitergesendet',
+      );
+    } else {
+      result = MeshDelivery(
+        MeshDeliveryState.failed,
+        '✗ ${meshRoutingErrorText(r.error)}',
+      );
+    }
+    // Spaete Fehlermeldung ueberschreibt keine erhaltene Quittung, und
+    // "zugestellt" (vom Empfaenger) bleibt stehen
+    final current = delivery[r.requestId];
+    if (current?.state == MeshDeliveryState.delivered &&
+        (result.state == MeshDeliveryState.failed ||
+            current!.text == _deliveredByRecipient)) {
+      return;
+    }
+    delivery[r.requestId] = result;
+    AppLogger.info(
+      'MESH',
+      'Rückmeldung zu Nachricht ${meshNodeId(r.requestId)}: '
+          '${meshRoutingErrorText(r.error)} (von ${nameOf(r.from)}'
+          '${r.viaMqtt ? ', über MQTT' : ''})',
+    );
+    _notify();
+  }
+
+  void _onText(MeshTextPacket p) {
+    final me = myNodeNum;
+    final MeshConversation conversation;
+    if (p.to == meshBroadcast) {
+      conversation = MeshConversation.channel(p.channel);
+    } else if (p.to == me) {
+      conversation = MeshConversation.direct(p.from);
+    } else {
+      return; // nicht fuer uns
+    }
+    final message = MeshMessage(
+      time: DateTime.now(),
+      from: p.from,
+      to: p.to,
+      channel: p.channel,
+      text: p.text,
+      outgoing: false,
+      fromName: nodes[p.from]?.label ?? meshNodeId(p.from),
+      id: p.id,
+    );
+    // Doppelt empfangene Pakete (gleiche ID, gleicher Absender) ignorieren
+    if (p.id != 0 &&
+        messages.any((m) => m.id == p.id && m.from == p.from && !m.outgoing)) {
+      return;
+    }
+    _addMessage(message);
+    if (conversation != selected) {
+      unread[conversation] = (unread[conversation] ?? 0) + 1;
+    }
+    AppLogger.info(
+      'MESH',
+      'Nachricht von ${message.fromName} '
+          '(${conversation.isDirect ? 'direkt' : 'Kanal ${p.channel}'})',
+    );
+    _notify();
+  }
+
+  void _addMessage(MeshMessage message) {
+    messages.add(message);
+    if (messages.length > _history.limit) {
+      messages.removeRange(0, messages.length - _history.limit);
+    }
+    unawaited(
+      _history.append(message).catchError((Object e) {
+        AppLogger.warn('MESH', 'Verlauf nicht speicherbar', e);
+      }),
+    );
+  }
+
+  // ------------------------------------------------------------ Unterhaltung
+
+  void select(MeshConversation conversation) {
+    selected = conversation;
+    unread.remove(conversation);
+    _notify();
+  }
+
+  /// Nachrichten der Unterhaltung (aelteste zuerst)
+  List<MeshMessage> messagesFor(MeshConversation c) {
+    final me = myNodeNum;
+    return [
+      for (final m in messages)
+        if (c.isDirect
+            ? (m.to != meshBroadcast &&
+                  ((m.outgoing && m.to == c.peer) ||
+                      (!m.outgoing &&
+                          m.from == c.peer &&
+                          (me == null || m.to == me))))
+            : (m.to == meshBroadcast && m.channel == c.channel))
+          m,
+    ];
+  }
+
+  /// Stationen, mit denen es Direktnachrichten gibt
+  List<int> get directPeers {
+    final peers = <int>{};
+    for (final m in messages) {
+      if (m.to == meshBroadcast) continue;
+      peers.add(m.outgoing ? m.to : m.from);
+    }
+    if (selected.isDirect) peers.add(selected.peer!);
+    return peers.toList();
+  }
+
+  String nameOf(int node) => nodes[node]?.label ?? _nameFromHistory(node);
+
+  String _nameFromHistory(int node) {
+    for (final m in messages.reversed) {
+      if (m.from == node && m.fromName.isNotEmpty) return m.fromName;
+    }
+    return meshNodeId(node);
+  }
+
+  String channelLabel(int index) {
+    for (final c in channels) {
+      if (c.index == index) {
+        if (c.name.isNotEmpty) return c.name;
+        return c.primary && presetName.isNotEmpty ? presetName : 'Kanal $index';
+      }
+    }
+    return index == 0 ? 'Hauptkanal' : 'Kanal $index';
+  }
+
+  /// Bytes eines Textes (Grenze [meshMaxTextBytes])
+  static int textBytes(String text) => utf8.encode(text).length;
+
+  /// Nachricht in die gewaehlte Unterhaltung senden
+  void send(String text) {
+    final trimmed = text.trim();
+    final connection = _connection;
+    if (trimmed.isEmpty) return;
+    if (connection == null || !connected) {
+      throw StateError('Keine Verbindung zur Node');
+    }
+    if (textBytes(trimmed) > meshMaxTextBytes) {
+      throw ArgumentError(
+        'Nachricht zu lang (höchstens $meshMaxTextBytes Bytes)',
+      );
+    }
+    final c = selected;
+    final to = c.isDirect ? c.peer! : meshBroadcast;
+    final channel = c.isDirect ? 0 : c.channel!;
+    final id = MeshToRadio.newPacketId(_random);
+    delivery[id] = const MeshDelivery(
+      MeshDeliveryState.sending,
+      'wird gesendet …',
+    );
+    connection.sendText(text: trimmed, to: to, channel: channel, id: id);
+    _addMessage(
+      MeshMessage(
+        time: DateTime.now(),
+        from: myNodeNum ?? 0,
+        to: to,
+        channel: channel,
+        text: trimmed,
+        outgoing: true,
+        fromName: myNode?.label ?? 'Ich',
+        id: id,
+      ),
+    );
+    AppLogger.info(
+      'MESH',
+      'Nachricht gesendet (${c.isDirect ? 'direkt an ${nameOf(to)}' : 'Kanal $channel'})',
+    );
+    _notify();
+  }
+
+  // ------------------------------------------------------------------ Scan
+
+  /// Heimnetz nach Nodes durchsuchen (die verbundene Node wird ausgelassen)
+  Future<void> scan() async {
+    if (scanning) return;
+    scanning = true;
+    scanProgress = 0;
+    scanResults = const <String>[];
+    _notify();
+    final exclude = <String>{
+      if (_connectedAddress != null) _connectedAddress!,
+      if (connected && host.isNotEmpty) host,
+    };
+    try {
+      final found = await scanner.scan(
+        exclude: exclude,
+        onProgress: (done, total) {
+          scanProgress = total == 0 ? 1 : done / total;
+          _notify();
+        },
+      );
+      scanResults = found;
+      AppLogger.info(
+        'MESH',
+        'Netz-Scan: ${found.length} Node(s) gefunden'
+            '${exclude.isEmpty ? '' : ' (verbundene Node ausgelassen)'}',
+      );
+    } catch (e) {
+      AppLogger.warn('MESH', 'Netz-Scan fehlgeschlagen', e);
+    } finally {
+      scanning = false;
+      scanProgress = 1;
+      _notify();
+    }
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _wanted = false;
+    _retry?.cancel();
+    final connection = _connection;
+    _connection = null;
+    if (connection != null) unawaited(connection.close());
+    super.dispose();
+  }
+}
