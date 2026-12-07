@@ -7,10 +7,12 @@ import 'package:flutter/material.dart';
 
 import '../services/external_audio_port.dart';
 import '../services/packet_radio_service.dart';
+import '../services/packet_telnet_service.dart';
 import '../services/sstv_modem.dart';
 import '../services/sstv_repeater.dart';
 import '../services/sstv_service.dart';
 import '../state/radio_controller.dart';
+import 'packet_telnet_panel.dart';
 import 'sstv_camera_dialog.dart';
 import 'sstv_image_actions.dart';
 import 'sstv_image_picker_dialog.dart';
@@ -25,6 +27,7 @@ class DigitalRadioOverlay extends StatefulWidget {
     required this.sstv,
     required this.packet,
     required this.onClose,
+    this.telnet,
   });
 
   final DigitalOverlayMode mode;
@@ -32,6 +35,9 @@ class DigitalRadioOverlay extends StatefulWidget {
   final SstvService sstv;
   final PacketRadioService packet;
   final VoidCallback onClose;
+
+  /// Optional: Telnet-Zugang zu einem Packet-Knoten (Umschalter FUNK/TELNET)
+  final PacketTelnetService? telnet;
 
   @override
   State<DigitalRadioOverlay> createState() => _DigitalRadioOverlayState();
@@ -431,7 +437,31 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
         '${two(time.hour)}:${two(time.minute)}:${two(time.second)}';
   }
 
-  Widget _packetContent() => AnimatedBuilder(
+  Widget _packetContent() {
+    final telnet = widget.telnet;
+    if (telnet == null) return _packetRadioContent();
+    return ListenableBuilder(
+      listenable: telnet,
+      builder: (context, _) => telnet.mode == PacketMode.telnet
+          ? PacketTelnetView(telnet: telnet)
+          : _packetRadioContent(),
+    );
+  }
+
+  Widget _packetRadioHeader() {
+    final notice = _notice('Nur auf Kanal 24 aktiv · 1200 Baud');
+    final telnet = widget.telnet;
+    if (telnet == null) return notice;
+    return Row(
+      children: [
+        PacketModeSwitch(telnet: telnet),
+        const SizedBox(width: 8),
+        Expanded(child: notice),
+      ],
+    );
+  }
+
+  Widget _packetRadioContent() => AnimatedBuilder(
     animation: widget.packet,
     builder: (context, _) {
       final service = widget.packet;
@@ -439,7 +469,7 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          _notice('Nur auf Kanal 24 aktiv · 1200 Baud'),
+          _packetRadioHeader(),
           const SizedBox(height: 8),
           Expanded(
             child: Container(
