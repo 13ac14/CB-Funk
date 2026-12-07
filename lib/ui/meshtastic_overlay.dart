@@ -6,6 +6,7 @@ import '../services/meshtastic/mesh_history.dart';
 import '../services/meshtastic/mesh_mqtt.dart';
 import '../services/meshtastic/mesh_proto.dart';
 import '../services/meshtastic/mesh_service.dart';
+import 'widgets/overlay_window.dart';
 
 const Color _panel = Color(0xFF21150F);
 const Color _panelDark = Color(0xFF100C09);
@@ -33,10 +34,8 @@ class MeshtasticOverlay extends StatefulWidget {
 }
 
 class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
-  static const double _width = 620;
-  static const double _height = 540;
   // Links oben: die Tastenreihe (ab x = 640) bleibt frei
-  Offset _position = const Offset(10, 20);
+  static const Rect _initial = Rect.fromLTWH(10, 20, 620, 540);
   late final TextEditingController _host = TextEditingController(
     text: widget.service.host,
   );
@@ -119,121 +118,53 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
   }
 
   @override
-  Widget build(BuildContext context) => Positioned(
-    left: _position.dx,
-    top: _position.dy,
-    width: _width,
-    height: _height,
-    child: Material(
-      elevation: 22,
-      color: Colors.transparent,
-      child: Container(
-        decoration: BoxDecoration(
-          color: _panel,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: const Color(0xFFC18A53), width: 2),
-          boxShadow: const [
-            BoxShadow(
-              color: Colors.black87,
-              blurRadius: 18,
-              offset: Offset(0, 7),
-            ),
-          ],
-        ),
-        child: ListenableBuilder(
-          listenable: _mesh,
-          builder: (context, _) => Column(
-            children: [
-              _titleBar(),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _modeRow(),
-                      const SizedBox(height: 6),
-                      _mesh.isMqtt ? _mqttRow() : _nodeRow(),
-                      const SizedBox(height: 4),
-                      _statusRow(),
-                      if (!_mesh.isMqtt &&
-                          (_mesh.scanning || _mesh.scanResults.isNotEmpty))
-                        _scanRow(),
-                      const SizedBox(height: 8),
-                      if (_mesh.isMqtt && _draft != null)
-                        Expanded(child: _mqttSettings(_draft!))
-                      else ...[
-                        Expanded(
-                          child: Row(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              SizedBox(width: 180, child: _conversations()),
-                              const SizedBox(width: 10),
-                              Expanded(child: _messages()),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        _inputRow(),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
+  Widget build(BuildContext context) => OverlayWindow(
+    storageKey: 'winMesh',
+    initial: _initial,
+    icon: Icons.hub_outlined,
+    title: ListenableBuilder(
+      listenable: _mesh,
+      builder: (context, _) => Text(
+        'MESHTASTIC · ${_mesh.isMqtt ? 'MQTT' : 'HEIMNETZ'}'
+        '${_mesh.myNode == null ? '' : ' · ${_mesh.myNode!.label}'}',
       ),
     ),
-  );
-
-  Widget _titleBar() => GestureDetector(
-    behavior: HitTestBehavior.opaque,
-    onPanUpdate: (details) => setState(() {
-      _position = Offset(
-        (_position.dx + details.delta.dx).clamp(0.0, 1280.0 - _width),
-        (_position.dy + details.delta.dy).clamp(0.0, 720.0 - _height),
-      );
-    }),
-    child: Container(
-      height: 38,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: const BoxDecoration(
-        color: Color(0xFF51301D),
-        borderRadius: BorderRadius.vertical(top: Radius.circular(11)),
-      ),
-      child: Row(
-        children: [
-          const Icon(Icons.hub_outlined, color: Color(0xFFFFD89B), size: 18),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'MESHTASTIC · ${_mesh.isMqtt ? 'MQTT' : 'HEIMNETZ'}'
-              '${_mesh.myNode == null ? '' : ' · ${_mesh.myNode!.label}'}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(
-                color: Color(0xFFFFE4B7),
-                fontSize: 11,
-                fontWeight: FontWeight.w800,
-                letterSpacing: 0.4,
+    closeTooltip: 'Schließen (Verbindung bleibt bestehen)',
+    onClose: widget.onClose,
+    child: ListenableBuilder(
+      listenable: _mesh,
+      builder: (context, _) => Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _modeRow(),
+            const SizedBox(height: 6),
+            _mesh.isMqtt ? _mqttRow() : _nodeRow(),
+            const SizedBox(height: 4),
+            _statusRow(),
+            if (!_mesh.isMqtt &&
+                (_mesh.scanning || _mesh.scanResults.isNotEmpty))
+              _scanRow(),
+            const SizedBox(height: 8),
+            if (_mesh.isMqtt && _draft != null)
+              Expanded(child: _mqttSettings(_draft!))
+            else ...[
+              Expanded(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    SizedBox(width: 180, child: _conversations()),
+                    const SizedBox(width: 10),
+                    Expanded(child: _messages()),
+                  ],
+                ),
               ),
-            ),
-          ),
-          const Text(
-            'VERSCHIEBEN',
-            style: TextStyle(color: Color(0xFFCFB18A), fontSize: 8),
-          ),
-          const SizedBox(width: 6),
-          IconButton(
-            tooltip: 'Schließen (Verbindung bleibt bestehen)',
-            onPressed: widget.onClose,
-            icon: const Icon(Icons.close, size: 17),
-            color: const Color(0xFFFFD89B),
-            padding: EdgeInsets.zero,
-            constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-          ),
-        ],
+              const SizedBox(height: 8),
+              _inputRow(),
+            ],
+          ],
+        ),
       ),
     ),
   );

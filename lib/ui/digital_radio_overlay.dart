@@ -16,6 +16,7 @@ import 'packet_telnet_panel.dart';
 import 'sstv_camera_dialog.dart';
 import 'sstv_image_actions.dart';
 import 'sstv_image_picker_dialog.dart';
+import 'widgets/overlay_window.dart';
 
 enum DigitalOverlayMode { sstv, packet }
 
@@ -44,61 +45,28 @@ class DigitalRadioOverlay extends StatefulWidget {
 }
 
 class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
-  Offset _position = const Offset(10, 225);
-
   @override
   Widget build(BuildContext context) {
     final isSstv = widget.mode == DigitalOverlayMode.sstv;
     final width = isSstv ? 570.0 : 510.0;
     final height = isSstv ? 485.0 : 470.0;
-    return Positioned(
-      left: _position.dx,
-      top: _position.dy,
-      width: width,
-      height: height,
-      child: Material(
-        elevation: 22,
-        color: Colors.transparent,
-        child: Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFF21150F),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: const Color(0xFFC18A53), width: 2),
-            boxShadow: const [
-              BoxShadow(
-                color: Colors.black87,
-                blurRadius: 18,
-                offset: Offset(0, 7),
-              ),
-            ],
-          ),
-          child: Column(
-            children: [
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onPanUpdate: (details) {
-                  setState(() {
-                    _position = Offset(
-                      (_position.dx + details.delta.dx)
-                          .clamp(0.0, 1280.0 - width)
-                          .toDouble(),
-                      (_position.dy + details.delta.dy)
-                          .clamp(0.0, 720.0 - height)
-                          .toDouble(),
-                    );
-                  });
-                },
-                child: _titleBar(isSstv),
-              ),
-              Expanded(
-                child: Padding(
-                  padding: const EdgeInsets.all(12),
-                  child: isSstv ? _sstvContent() : _packetContent(),
-                ),
-              ),
-            ],
-          ),
-        ),
+    final storageKey = isSstv ? 'winSstv' : 'winPacket';
+    return OverlayWindow(
+      // SSTV und Packet haben je eigene Groesse/Position
+      key: ValueKey(storageKey),
+      storageKey: storageKey,
+      initial: Rect.fromLTWH(10, 225, width, height),
+      icon: isSstv ? Icons.image_outlined : Icons.forum_outlined,
+      title: Text(
+        isSstv
+            ? 'SSTV · KANAL 25 · 27,245 MHz'
+            : 'PACKET RADIO · KANAL 24 · 27,235 MHz · 1200 BAUD',
+      ),
+      closeTooltip: 'Schließen',
+      onClose: widget.onClose,
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: isSstv ? _sstvContent() : _packetContent(),
       ),
     );
   }
@@ -117,53 +85,6 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
         builder: (_) =>
             SstvCameraDialog(aspect: 320 / SstvModem.imageHeight(mode)),
       );
-
-  Widget _titleBar(bool isSstv) => Container(
-    height: 38,
-    padding: const EdgeInsets.symmetric(horizontal: 12),
-    decoration: const BoxDecoration(
-      color: Color(0xFF51301D),
-      borderRadius: BorderRadius.vertical(top: Radius.circular(11)),
-    ),
-    child: Row(
-      children: [
-        Icon(
-          isSstv ? Icons.image_outlined : Icons.forum_outlined,
-          color: const Color(0xFFFFD89B),
-          size: 18,
-        ),
-        const SizedBox(width: 8),
-        Expanded(
-          child: Text(
-            isSstv
-                ? 'SSTV · KANAL 25 · 27,245 MHz'
-                : 'PACKET RADIO · KANAL 24 · 27,235 MHz · 1200 BAUD',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: const TextStyle(
-              color: Color(0xFFFFE4B7),
-              fontSize: 11,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.4,
-            ),
-          ),
-        ),
-        const Text(
-          'VERSCHIEBEN',
-          style: TextStyle(color: Color(0xFFCFB18A), fontSize: 8),
-        ),
-        const SizedBox(width: 6),
-        IconButton(
-          tooltip: 'Schließen',
-          onPressed: widget.onClose,
-          icon: const Icon(Icons.close, size: 17),
-          color: const Color(0xFFFFD89B),
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-        ),
-      ],
-    ),
-  );
 
   Widget _sstvContent() => AnimatedBuilder(
     animation: widget.sstv,
