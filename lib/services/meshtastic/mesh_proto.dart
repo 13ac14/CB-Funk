@@ -45,6 +45,8 @@ class ProtoWriter {
 
   void message(int field, ProtoWriter inner) => bytes(field, inner.toBytes());
 
+  void string(int field, String value) => bytes(field, utf8.encode(value));
+
   Uint8List toBytes() => _out.toBytes();
 }
 
@@ -295,12 +297,42 @@ class MeshChannelInfo extends MeshEvent {
     required this.index,
     required this.name,
     required this.role,
+    this.psk = const <int>[],
+    this.uplink = false,
+    this.downlink = false,
   });
   final int index;
   final String name;
 
   /// 0 = aus, 1 = Hauptkanal, 2 = Zweitkanal
   final int role;
+
+  /// Kanalschluessel (nur fuer "Von Node uebernehmen", nie gefunkt)
+  final List<int> psk;
+
+  /// MQTT-Weiterleitung der Node fuer diesen Kanal
+  final bool uplink;
+  final bool downlink;
+}
+
+/// MQTT-Einstellungen der Node (ModuleConfig.mqtt)
+class MeshMqttConfig extends MeshEvent {
+  const MeshMqttConfig({
+    required this.enabled,
+    required this.address,
+    required this.username,
+    required this.password,
+    required this.encryption,
+    required this.tls,
+    required this.root,
+  });
+  final bool enabled;
+  final String address;
+  final String username;
+  final String password;
+  final bool encryption;
+  final bool tls;
+  final String root;
 }
 
 /// Funk-Voreinstellung (LoRa), z. B. LongFast
@@ -427,6 +459,8 @@ class MeshFromRadio {
           return _config(f.fields);
         case 7:
           return MeshConfigComplete(f.value);
+        case 9:
+          return _moduleConfig(f.fields);
         case 8:
           return const MeshRebooted();
         case 10:
@@ -493,6 +527,25 @@ class MeshFromRadio {
       index: _field(c, 1)?.int32 ?? 0,
       name: (_field(settings, 3)?.text ?? '').trim(),
       role: _field(c, 3)?.value ?? 0,
+      psk: _field(settings, 2)?.data ?? const <int>[],
+      uplink: (_field(settings, 5)?.value ?? 0) == 1,
+      downlink: (_field(settings, 6)?.value ?? 0) == 1,
+    );
+  }
+
+  /// ModuleConfig: nur MQTT (Feld 1)
+  static MeshEvent? _moduleConfig(List<ProtoField> m) {
+    final mqtt = _field(m, 1);
+    if (mqtt == null) return null;
+    final f = mqtt.fields;
+    return MeshMqttConfig(
+      enabled: (_field(f, 1)?.value ?? 0) == 1,
+      address: (_field(f, 2)?.text ?? '').trim(),
+      username: _field(f, 3)?.text ?? '',
+      password: _field(f, 4)?.text ?? '',
+      encryption: (_field(f, 5)?.value ?? 0) == 1,
+      tls: (_field(f, 7)?.value ?? 0) == 1,
+      root: (_field(f, 8)?.text ?? '').trim(),
     );
   }
 

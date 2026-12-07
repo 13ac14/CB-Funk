@@ -58,21 +58,15 @@ class MeshHistory {
 
   final Directory? _directory;
   final int limit;
+
+  /// Ablageordner (null = App-Datenordner)
+  Directory? get directory => _directory;
   File? _file;
   int _lines = 0;
   Future<void> _queue = Future<void>.value();
 
-  Future<File> _target() async {
-    if (_file != null) return _file!;
-    final base =
-        _directory ??
-        Directory(
-          '${(await getApplicationSupportDirectory()).path}'
-          '${Platform.pathSeparator}meshtastic',
-        );
-    await base.create(recursive: true);
-    return _file = File('${base.path}${Platform.pathSeparator}chat.jsonl');
-  }
+  Future<File> _target() async =>
+      _file ??= await _meshFile(_directory, 'chat.jsonl');
 
   /// Gespeicherte Nachrichten (aelteste zuerst)
   Future<List<MeshMessage>> load() async {
@@ -123,5 +117,84 @@ class MeshHistory {
     }
     await file.writeAsString(buffer.toString(), flush: true);
     _lines = messages.length;
+  }
+}
+
+/// Datei im Meshtastic-Ordner (Standard: App-Datenordner/meshtastic)
+Future<File> _meshFile(Directory? directory, String name) async {
+  final base =
+      directory ??
+      Directory(
+        '${(await getApplicationSupportDirectory()).path}'
+        '${Platform.pathSeparator}meshtastic',
+      );
+  await base.create(recursive: true);
+  return File('${base.path}${Platform.pathSeparator}$name');
+}
+
+/// Ein ueber MQTT bekannt gewordener Teilnehmer
+class MeshKnownNode {
+  const MeshKnownNode({
+    required this.nodeNum,
+    required this.longName,
+    required this.shortName,
+    required this.lastHeard,
+  });
+
+  factory MeshKnownNode.fromJson(Map<String, dynamic> j) => MeshKnownNode(
+    nodeNum: (j['n'] as num).toInt(),
+    longName: j['l'] as String? ?? '',
+    shortName: j['s'] as String? ?? '',
+    lastHeard: (j['t'] as num?)?.toInt() ?? 0,
+  );
+
+  final int nodeNum;
+  final String longName;
+  final String shortName;
+
+  /// Unix-Sekunden
+  final int lastHeard;
+
+  Map<String, Object> toJson() => {
+    'n': nodeNum,
+    'l': longName,
+    's': shortName,
+    't': lastHeard,
+  };
+}
+
+/// Teilnehmer aus dem MQTT-Betrieb (dort gibt es keine Node, die sie
+/// mitliefert). Die zuletzt gehoerten [limit] bleiben erhalten.
+class MeshNodeCache {
+  MeshNodeCache({Directory? directory, this.limit = 1000})
+    : _directory = directory;
+
+  final Directory? _directory;
+  final int limit;
+
+  Future<File> _target() => _meshFile(_directory, 'nodes_mqtt.json');
+
+  Future<List<MeshKnownNode>> load() async {
+    final file = await _target();
+    if (!await file.exists()) return <MeshKnownNode>[];
+    try {
+      final list = jsonDecode(await file.readAsString()) as List<dynamic>;
+      return [
+        for (final e in list)
+          if (e is Map<String, dynamic>) MeshKnownNode.fromJson(e),
+      ];
+    } catch (_) {
+      return <MeshKnownNode>[];
+    }
+  }
+
+  Future<void> save(Iterable<MeshKnownNode> nodes) async {
+    final sorted = nodes.toList()
+      ..sort((a, b) => b.lastHeard.compareTo(a.lastHeard));
+    final kept = sorted.take(limit).map((n) => n.toJson()).toList();
+    final file = await _target();
+    final tmp = File('${file.path}.tmp');
+    await tmp.writeAsString(jsonEncode(kept), flush: true);
+    await tmp.rename(file.path);
   }
 }

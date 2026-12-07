@@ -192,6 +192,31 @@ void main() {
       retryDelays: const [Duration(milliseconds: 200)],
     );
 
+    test('MQTT-Zugang und Kanalschlüssel von der Node übernehmen', () async {
+      final mesh = service();
+      await mesh.load();
+      expect(mesh.canImportFromNode, isFalse);
+      mesh.setHost('127.0.0.1');
+      await mesh.connect();
+      expect(mesh.canImportFromNode, isTrue);
+      final summary = mesh.importFromNode();
+      expect(mesh.mqtt.host, 'broker.example');
+      expect(mesh.mqtt.port, 1884);
+      expect(mesh.mqtt.root, 'msh/2');
+      expect(mesh.mqtt.username, isEmpty);
+      expect(mesh.mqtt.tls, isFalse);
+      // Hauptkanal ohne Namen heisst im Thema wie das Preset (LongFast)
+      expect(mesh.mqtt.channels.map((c) => (c.name, c.psk)), [
+        ('LongFast', 'AQ=='),
+        ('Funknetz-d', base64.encode(_funknetzPsk)),
+      ]);
+      expect(summary, contains('LongFast, Funknetz-d'));
+      expect(mesh.mode, MeshMode.wlan); // Modus bleibt, bis man umschaltet
+      await mesh.disconnect();
+      expect(mesh.canImportFromNode, isFalse);
+      mesh.dispose();
+    });
+
     test('Ohne IP: klarer Hinweis, kein Verbindungsversuch', () async {
       final mesh = service();
       await mesh.load();
@@ -471,13 +496,43 @@ Uint8List _nodeInfo(int num, String longName, String shortName, int hops) =>
       ),
     );
 
-Uint8List _channel(int index, String name, int role) => _from(
+Uint8List _channel(
+  int index,
+  String name,
+  int role, {
+  List<int> psk = const [],
+  bool mqtt = false,
+}) => _from(
   (w) => w.message(
     10,
     ProtoWriter()
       ..uint(1, index)
-      ..message(2, ProtoWriter()..bytes(3, _utf8(name)))
+      ..message(
+        2,
+        ProtoWriter()
+          ..bytes(2, psk)
+          ..bytes(3, _utf8(name))
+          ..boolean(5, mqtt)
+          ..boolean(6, mqtt),
+      )
       ..uint(3, role),
+  ),
+);
+
+/// Privater Testschluessel (32 Byte) fuer den Zweitkanal der Testnode
+final List<int> _funknetzPsk = List<int>.generate(32, (i) => 255 - i);
+
+/// ModuleConfig.mqtt wie in der echten Node (ohne Anmeldung, kein TLS)
+Uint8List _moduleMqtt() => _from(
+  (w) => w.message(
+    9,
+    ProtoWriter()..message(
+      1,
+      ProtoWriter()
+        ..boolean(1, true)
+        ..string(2, 'broker.example:1884')
+        ..string(8, 'msh/2'),
+    ),
   ),
 );
 
@@ -623,10 +678,11 @@ class _FakeNode {
       _myInfo(_me),
       _nodeInfo(_me, 'LEN1VH', 'LEN1', 0),
       _nodeInfo(_juergen, 'Jürgen Fürstenau', 'JÜR', 4),
-      _channel(0, '', 1),
-      _channel(1, 'Funknetz-d', 2),
+      _channel(0, '', 1, psk: [1], mqtt: true),
+      _channel(1, 'Funknetz-d', 2, psk: _funknetzPsk, mqtt: true),
       _channel(2, '', 0),
       _lora(0),
+      _moduleMqtt(),
       _complete(nonce),
     ]) {
       push(msg);

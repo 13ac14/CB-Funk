@@ -25,6 +25,12 @@ enum MeshFailure {
 
   /// Verbindung waehrend des Betriebs abgebrochen
   lost,
+
+  /// MQTT-Broker lehnt die Anmeldung ab (Benutzer/Passwort)
+  rejected,
+
+  /// Einstellungen unvollstaendig oder fehlerhaft (z. B. Kanalschluessel)
+  invalidConfig,
 }
 
 class MeshConnectException implements Exception {
@@ -36,12 +42,41 @@ class MeshConnectException implements Exception {
   String toString() => 'MeshConnectException($failure, $detail)';
 }
 
+/// Gemeinsame Schnittstelle der Wege ins Mesh: Node im Heimnetz (TCP)
+/// oder MQTT-Broker (unterwegs).
+abstract interface class MeshLink {
+  /// Verbinden; liefert die Ereignisse des Aufbaus (eigene Node, Kanaele,
+  /// bekannte Teilnehmer). Wirft [MeshConnectException].
+  Future<List<MeshEvent>> open();
+
+  /// Laufende Ereignisse nach dem Aufbau
+  Stream<MeshEvent> get events;
+
+  /// Ende der Verbindung (null = selbst geschlossen)
+  Future<MeshFailure?> get done;
+
+  bool get isOpen;
+
+  /// Adresse der verbundenen Node (nur Heimnetz, fuer den Scan)
+  String? get remoteAddress;
+
+  void sendText({
+    required String text,
+    required int to,
+    required int channel,
+    required int id,
+  });
+
+  /// Sauber abmelden und freigeben
+  Future<void> close();
+}
+
 /// Genau eine TCP-Verbindung zur Meshtastic-Node (Port 4403).
 ///
 /// Die Node nimmt nur einen TCP-Client gleichzeitig an. Deshalb wird die
 /// Verbindung beim Schliessen sauber abgemeldet (ToRadio.disconnect) und
 /// freigegeben.
-class MeshConnection {
+class MeshConnection implements MeshLink {
   MeshConnection({
     required this.host,
     this.port = 4403,
@@ -72,18 +107,23 @@ class MeshConnection {
   bool _closing = false;
 
   /// Ereignisse der Node (nach dem Aufbau: laufende Pakete)
+  @override
   Stream<MeshEvent> get events => _events.stream;
 
   /// Wird erfuellt, wenn die Verbindung endet (null = selbst geschlossen)
+  @override
   Future<MeshFailure?> get done => _closed.future;
 
+  @override
   bool get isOpen => _socket != null && !_closing;
 
   /// Tatsaechliche IP der verbundenen Node (fuer den Scan)
+  @override
   String? remoteAddress;
 
   /// Verbinden und die Konfiguration abholen. Liefert alle Ereignisse des
   /// Aufbaus (Node, Teilnehmer, Kanaele). Wirft [MeshConnectException].
+  @override
   Future<List<MeshEvent>> open() async {
     Socket socket;
     try {
@@ -217,6 +257,7 @@ class MeshConnection {
   /// die Firmware bei fehlendem hop_limit die eingestellte Hop-Zahl der Node
   /// (sonst bliebe hop_limit 0 = nur direkte Nachbarn) und meldet per
   /// Routing-Quittung zurueck, ob die Nachricht im Mesh angekommen ist.
+  @override
   void sendText({
     required String text,
     required int to,
@@ -236,6 +277,7 @@ class MeshConnection {
   }
 
   /// Sauber abmelden und die Verbindung freigeben
+  @override
   Future<void> close() async {
     if (_closing) return;
     _closing = true;

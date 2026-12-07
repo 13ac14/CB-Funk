@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:cb_funk/main.dart' show DesktopCanvas;
 import 'package:cb_funk/services/meshtastic/mesh_history.dart';
+import 'package:cb_funk/services/meshtastic/mesh_mqtt.dart';
 import 'package:cb_funk/services/meshtastic/mesh_service.dart';
 import 'package:cb_funk/services/mqtt_service.dart';
 import 'package:cb_funk/state/radio_controller.dart';
@@ -132,6 +133,95 @@ void main() {
           .onPressed,
       isNull,
     );
+    mesh.dispose();
+    await tester.runAsync(() => dir.delete(recursive: true));
+  });
+
+  testWidgets('Umschalten auf MQTT: Broker, Einstellungen, Prüfung', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    SharedPreferences.setMockInitialValues({'callSign': 'DO1ABC'});
+    final dir = (await tester.runAsync(
+      () => Directory.systemTemp.createTemp('cbfunk_meshui_'),
+    ))!;
+    final mesh = MeshService(
+      history: MeshHistory(directory: dir),
+      protectSecret: (s) => 'p:$s',
+      unprotectSecret: (s) => s.startsWith('p:') ? s.substring(2) : '',
+    );
+    await tester.runAsync(mesh.load);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Stack(
+            children: [MeshtasticOverlay(service: mesh, onClose: () {})],
+          ),
+        ),
+      ),
+    );
+    await settle(tester);
+    expect(find.text('IM NETZ SUCHEN'), findsOneWidget);
+    expect(find.text('NODE'), findsOneWidget);
+
+    await tester.tap(find.text('MQTT (UNTERWEGS)'));
+    await settle(tester);
+    expect(mesh.mode, MeshMode.mqtt);
+    expect(find.text('BROKER'), findsOneWidget);
+    expect(find.text('IM NETZ SUCHEN'), findsNothing);
+    expect(find.text(MeshMqttSettings.defaultHost), findsOneWidget);
+    expect(find.textContaining('MESHTASTIC · MQTT'), findsOneWidget);
+    // Mit dem oeffentlichen LongFast ist alles fuer VERBINDEN da
+    expect(
+      tester
+          .widget<OutlinedButton>(
+            find.widgetWithText(OutlinedButton, 'VERBINDEN'),
+          )
+          .onPressed,
+      isNotNull,
+    );
+
+    await tester.tap(find.text('EINSTELLUNGEN'));
+    await settle(tester);
+    expect(find.text('HAUPTTHEMA'), findsOneWidget);
+    expect(find.textContaining('!'), findsWidgets); // eigene Kennung
+    // Kanal hinzufuegen, ungueltigen Schluessel eintragen
+    await tester.tap(find.text('+ KANAL'));
+    await settle(tester);
+    final name1 = find.byKey(const ValueKey('mqtt-channel-name-1'));
+    final psk1 = find.byKey(const ValueKey('mqtt-channel-psk-1'));
+    // Einstellungsliste scrollt; Zeile erst sichtbar machen
+    await tester.dragUntilVisible(
+      psk1,
+      find.byType(ListView),
+      const Offset(0, -60),
+    );
+    await settle(tester);
+    await tester.enterText(name1, 'Funknetz-d');
+    await tester.enterText(psk1, 'kein base64!');
+    await tester.tap(find.text('SPEICHERN'));
+    await settle(tester);
+    expect(find.textContaining('kein gültiges Base64'), findsOneWidget);
+    expect(mesh.mqtt.channels, hasLength(1)); // nichts uebernommen
+
+    await tester.enterText(
+      psk1,
+      'ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoM=',
+    );
+    await tester.tap(find.text('SPEICHERN'));
+    await settle(tester);
+    expect(find.text('SPEICHERN'), findsNothing); // Feld geschlossen
+    expect(mesh.mqtt.channels.map((c) => c.name), ['LongFast', 'Funknetz-d']);
+    final prefs = (await tester.runAsync(SharedPreferences.getInstance))!;
+    expect(prefs.getString('meshMqtt'), contains('p:ZGVmZ2'));
+
+    // Zurueck ins Heimnetz
+    await tester.tap(find.text('HEIMNETZ (WLAN)'));
+    await settle(tester);
+    expect(mesh.mode, MeshMode.wlan);
+    expect(find.text('IM NETZ SUCHEN'), findsOneWidget);
     mesh.dispose();
     await tester.runAsync(() => dir.delete(recursive: true));
   });

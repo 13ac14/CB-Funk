@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../services/meshtastic/mesh_history.dart';
+import '../services/meshtastic/mesh_mqtt.dart';
 import '../services/meshtastic/mesh_proto.dart';
 import '../services/meshtastic/mesh_service.dart';
 
@@ -15,7 +16,8 @@ const Color _textDim = Color(0xFFBAA084);
 const Color _accent = Color(0xFFFFC666);
 const Color _title = Color(0xFFE9C99C);
 
-/// Verschiebbares Fenster fuer den Meshtastic-Chat (Node im Heimnetz).
+/// Verschiebbares Fenster fuer den Meshtastic-Chat (Node im Heimnetz oder
+/// MQTT-Broker unterwegs).
 class MeshtasticOverlay extends StatefulWidget {
   const MeshtasticOverlay({
     super.key,
@@ -32,21 +34,72 @@ class MeshtasticOverlay extends StatefulWidget {
 
 class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
   static const double _width = 620;
-  static const double _height = 500;
+  static const double _height = 540;
   // Links oben: die Tastenreihe (ab x = 640) bleibt frei
   Offset _position = const Offset(10, 20);
   late final TextEditingController _host = TextEditingController(
     text: widget.service.host,
   );
+  late final TextEditingController _broker = TextEditingController(
+    text: widget.service.mqtt.host,
+  );
   final TextEditingController _message = TextEditingController();
   final ScrollController _scroll = ScrollController();
+
+  /// MQTT-Einstellungen offen (Entwurf, erst mit SPEICHERN uebernommen)
+  _MqttDraft? _draft;
 
   @override
   void dispose() {
     _host.dispose();
+    _broker.dispose();
     _message.dispose();
     _scroll.dispose();
+    _draft?.dispose();
     super.dispose();
+  }
+
+  void _toast(String text) {
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(text), duration: const Duration(seconds: 4)),
+    );
+  }
+
+  void _openSettings() {
+    _draft?.dispose();
+    setState(() => _draft = _MqttDraft(_mesh.mqtt));
+  }
+
+  void _closeSettings() {
+    _draft?.dispose();
+    setState(() => _draft = null);
+  }
+
+  void _saveSettings() {
+    final draft = _draft;
+    if (draft == null) return;
+    final next = draft.build(_mesh.mqtt.copyWith(host: _broker.text.trim()));
+    final problem = next.problem;
+    if (problem != null) {
+      setState(() => draft.error = problem);
+      return;
+    }
+    _mesh.setMqtt(next);
+    _closeSettings();
+  }
+
+  void _setBroker(String value) {
+    _mesh.setMqtt(_mesh.mqtt.copyWith(host: value.trim()));
+  }
+
+  void _importFromNode() {
+    try {
+      final summary = _mesh.importFromNode();
+      _broker.text = _mesh.mqtt.host;
+      _toast(summary);
+    } catch (e) {
+      _toast('$e');
+    }
   }
 
   MeshService get _mesh => widget.service;
@@ -98,24 +151,31 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _nodeRow(),
+                      _modeRow(),
+                      const SizedBox(height: 6),
+                      _mesh.isMqtt ? _mqttRow() : _nodeRow(),
                       const SizedBox(height: 4),
                       _statusRow(),
-                      if (_mesh.scanning || _mesh.scanResults.isNotEmpty)
+                      if (!_mesh.isMqtt &&
+                          (_mesh.scanning || _mesh.scanResults.isNotEmpty))
                         _scanRow(),
                       const SizedBox(height: 8),
-                      Expanded(
-                        child: Row(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            SizedBox(width: 180, child: _conversations()),
-                            const SizedBox(width: 10),
-                            Expanded(child: _messages()),
-                          ],
+                      if (_mesh.isMqtt && _draft != null)
+                        Expanded(child: _mqttSettings(_draft!))
+                      else ...[
+                        Expanded(
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              SizedBox(width: 180, child: _conversations()),
+                              const SizedBox(width: 10),
+                              Expanded(child: _messages()),
+                            ],
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 8),
-                      _inputRow(),
+                        const SizedBox(height: 8),
+                        _inputRow(),
+                      ],
                     ],
                   ),
                 ),
@@ -148,7 +208,7 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              'MESHTASTIC · HEIMNETZ'
+              'MESHTASTIC · ${_mesh.isMqtt ? 'MQTT' : 'HEIMNETZ'}'
               '${_mesh.myNode == null ? '' : ' · ${_mesh.myNode!.label}'}',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
@@ -219,6 +279,49 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
           onPressed: _mesh.scanning ? null : () => unawaited(_mesh.scan()),
         ),
         const Spacer(),
+        if (_mesh.canImportFromNode)
+          Tooltip(
+            message:
+                'Broker, Hauptthema und Kanalschlüssel der Node für den '
+                'MQTT-Betrieb übernehmen',
+            child: _button('FÜR MQTT ÜBERNEHMEN', onPressed: _importFromNode),
+          ),
+      ],
+    );
+  }
+
+  Widget _modeRow() {
+    Widget choice(String label, MeshMode mode) {
+      final active = _mesh.mode == mode;
+      return Padding(
+        padding: const EdgeInsets.only(right: 6),
+        child: _button(
+          label,
+          active: active,
+          onPressed: active
+              ? null
+              : () {
+                  _closeSettings();
+                  unawaited(_mesh.setMode(mode));
+                },
+        ),
+      );
+    }
+
+    return Row(
+      children: [
+        const Text(
+          'WEG',
+          style: TextStyle(
+            color: _title,
+            fontWeight: FontWeight.w800,
+            fontSize: 9,
+          ),
+        ),
+        const SizedBox(width: 6),
+        choice('HEIMNETZ (WLAN)', MeshMode.wlan),
+        choice('MQTT (UNTERWEGS)', MeshMode.mqtt),
+        const Spacer(),
         SizedBox(
           width: 22,
           child: Checkbox(
@@ -236,6 +339,354 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
           style: TextStyle(color: _textDim, fontSize: 9, height: 1.1),
         ),
       ],
+    );
+  }
+
+  Widget _mqttRow() {
+    final busy = _mesh.state == MeshState.connecting;
+    final online = _mesh.state == MeshState.connected;
+    final editing = _draft != null;
+    return Row(
+      children: [
+        const Text(
+          'BROKER',
+          style: TextStyle(
+            color: _title,
+            fontWeight: FontWeight.w800,
+            fontSize: 9,
+          ),
+        ),
+        const SizedBox(width: 6),
+        SizedBox(
+          width: 262,
+          child: TextField(
+            controller: _broker,
+            enabled: !online && !busy,
+            style: const TextStyle(color: _text, fontSize: 12),
+            decoration: _field('Adresse des MQTT-Brokers'),
+            onChanged: _setBroker,
+            onSubmitted: (_) => unawaited(_mesh.connect()),
+          ),
+        ),
+        const SizedBox(width: 6),
+        _button(
+          online || busy ? 'TRENNEN' : 'VERBINDEN',
+          active: online,
+          onPressed: online || busy
+              ? () => unawaited(_mesh.disconnect())
+              : editing || _mesh.mqtt.problem != null
+              ? null
+              : () => unawaited(_mesh.connect()),
+        ),
+        const SizedBox(width: 6),
+        _button(
+          'EINSTELLUNGEN',
+          active: editing,
+          onPressed: editing ? _closeSettings : _openSettings,
+        ),
+      ],
+    );
+  }
+
+  Widget _label(String text) => Text(
+    text,
+    style: const TextStyle(
+      color: _title,
+      fontSize: 9,
+      fontWeight: FontWeight.w800,
+    ),
+  );
+
+  Widget _input(
+    TextEditingController c, {
+    required String hint,
+    required bool enabled,
+    bool obscure = false,
+    Widget? suffix,
+    ValueChanged<String>? onChanged,
+    Key? key,
+  }) => TextField(
+    key: key,
+    controller: c,
+    enabled: enabled,
+    obscureText: obscure,
+    style: const TextStyle(color: _text, fontSize: 12),
+    decoration: _field(hint).copyWith(
+      suffixIcon: suffix,
+      suffixIconConstraints: const BoxConstraints.tightFor(
+        width: 30,
+        height: 24,
+      ),
+    ),
+    onChanged: onChanged,
+  );
+
+  Widget _eye(bool hidden, VoidCallback toggle) => IconButton(
+    tooltip: hidden ? 'Anzeigen' : 'Verbergen',
+    onPressed: toggle,
+    icon: Icon(
+      hidden ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+      size: 16,
+    ),
+    color: _textDim,
+    padding: EdgeInsets.zero,
+    constraints: const BoxConstraints.tightFor(width: 28, height: 24),
+  );
+
+  Widget _mqttSettings(_MqttDraft d) {
+    final locked =
+        _mesh.state == MeshState.connected ||
+        _mesh.state == MeshState.connecting;
+    final edit = !locked;
+    void changed(String _) {
+      if (d.error != null) setState(() => d.error = null);
+    }
+
+    return Container(
+      decoration: BoxDecoration(
+        color: _panelDark,
+        border: Border.all(color: _border),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+              children: [
+                if (locked)
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 6),
+                    child: Text(
+                      'Zum Ändern erst TRENNEN.',
+                      style: TextStyle(color: _accent, fontSize: 10),
+                    ),
+                  ),
+                Row(
+                  children: [
+                    _label('PORT'),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: 64,
+                      child: _input(
+                        d.port,
+                        hint: '1883',
+                        enabled: edit,
+                        onChanged: changed,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    _label('HAUPTTHEMA'),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: 120,
+                      child: _input(
+                        d.root,
+                        hint: 'msh/2',
+                        enabled: edit,
+                        onChanged: changed,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    SizedBox(
+                      width: 22,
+                      child: Checkbox(
+                        value: d.tls,
+                        visualDensity: VisualDensity.compact,
+                        activeColor: _accent,
+                        checkColor: _panel,
+                        side: const BorderSide(color: Color(0xFF9B7048)),
+                        onChanged: edit
+                            ? (v) => setState(() => d.tls = v ?? false)
+                            : null,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    const Text(
+                      'TLS',
+                      style: TextStyle(color: _textDim, fontSize: 10),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    _label('BENUTZER'),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: _input(
+                        d.user,
+                        hint: 'leer = ohne Anmeldung',
+                        enabled: edit,
+                        onChanged: changed,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    _label('PASSWORT'),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: _input(
+                        d.pass,
+                        hint: 'leer = ohne',
+                        enabled: edit,
+                        obscure: d.hidePass,
+                        suffix: _eye(
+                          d.hidePass,
+                          () => setState(() => d.hidePass = !d.hidePass),
+                        ),
+                        onChanged: changed,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    _label('MEIN NAME'),
+                    const SizedBox(width: 6),
+                    Expanded(
+                      child: _input(
+                        d.longName,
+                        hint: _mesh.mqttLongName,
+                        enabled: edit,
+                        onChanged: changed,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    _label('KURZ'),
+                    const SizedBox(width: 6),
+                    SizedBox(
+                      width: 70,
+                      child: _input(
+                        d.shortName,
+                        hint: _mesh.mqttShortName,
+                        enabled: edit,
+                        onChanged: changed,
+                      ),
+                    ),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 3),
+                  child: Text(
+                    'Leer = aus dem Rufzeichen · eigene Kennung im Mesh: '
+                    '${meshNodeId(_mesh.mqttNodeNum)}',
+                    style: const TextStyle(color: _textDim, fontSize: 9),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    _label('KANÄLE (NAME WIE IN DER NODE · SCHLÜSSEL/PSK)'),
+                    const Spacer(),
+                    _button(
+                      '+ KANAL',
+                      onPressed: edit && d.channels.length < 8
+                          ? () => setState(d.addChannel)
+                          : null,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                for (var i = 0; i < d.channels.length; i++)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 18,
+                          child: Text(
+                            '$i',
+                            style: const TextStyle(
+                              color: _textDim,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 130,
+                          child: _input(
+                            d.channels[i].name,
+                            key: ValueKey('mqtt-channel-name-$i'),
+                            hint: i == 0 ? 'LongFast' : 'Kanalname',
+                            enabled: edit,
+                            onChanged: changed,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: _input(
+                            d.channels[i].psk,
+                            key: ValueKey('mqtt-channel-psk-$i'),
+                            hint: 'Schlüssel (Base64), z. B. AQ==',
+                            enabled: edit,
+                            obscure: d.channels[i].hidden,
+                            suffix: _eye(
+                              d.channels[i].hidden,
+                              () => setState(
+                                () => d.channels[i].hidden =
+                                    !d.channels[i].hidden,
+                              ),
+                            ),
+                            onChanged: changed,
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Kanal entfernen',
+                          onPressed: edit && d.channels.length > 1
+                              ? () => setState(() => d.removeChannel(i))
+                              : null,
+                          icon: const Icon(Icons.close, size: 15),
+                          color: _textDim,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints.tightFor(
+                            width: 28,
+                            height: 28,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const Text(
+                  'Kanal 0 ist der Hauptkanal (Direktnachrichten). Tipp: Im '
+                  'Heimnetz mit der Node verbinden und „FÜR MQTT ÜBERNEHMEN“ '
+                  'wählen – dann stimmen Broker, Thema und Schlüssel genau. '
+                  'Passwort und Schlüssel werden nur auf diesem PC '
+                  'verschlüsselt gespeichert.',
+                  style: TextStyle(color: _textDim, fontSize: 9, height: 1.3),
+                ),
+              ],
+            ),
+          ),
+          const Divider(height: 1, color: _border),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    d.error ?? '',
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Color(0xFFFF8C78),
+                      fontSize: 10,
+                    ),
+                  ),
+                ),
+                _button('ABBRECHEN', onPressed: _closeSettings),
+                const SizedBox(width: 6),
+                _button(
+                  'SPEICHERN',
+                  active: true,
+                  onPressed: edit ? _saveSettings : null,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -635,4 +1086,73 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
     ),
     child: Text(label),
   );
+}
+
+/// Bearbeitungsstand der MQTT-Einstellungen
+class _MqttDraft {
+  _MqttDraft(MeshMqttSettings s)
+    : port = TextEditingController(text: '${s.port}'),
+      root = TextEditingController(text: s.root),
+      user = TextEditingController(text: s.username),
+      pass = TextEditingController(text: s.password),
+      longName = TextEditingController(text: s.longName),
+      shortName = TextEditingController(text: s.shortName),
+      tls = s.tls,
+      channels = [
+        for (final c in s.channels) _ChannelDraft(c.name, c.psk),
+        if (s.channels.isEmpty) _ChannelDraft('LongFast', 'AQ=='),
+      ];
+
+  final TextEditingController port;
+  final TextEditingController root;
+  final TextEditingController user;
+  final TextEditingController pass;
+  final TextEditingController longName;
+  final TextEditingController shortName;
+  bool tls;
+  bool hidePass = true;
+  final List<_ChannelDraft> channels;
+  String? error;
+
+  void addChannel() => channels.add(_ChannelDraft('', ''));
+
+  void removeChannel(int i) => channels.removeAt(i).dispose();
+
+  MeshMqttSettings build(MeshMqttSettings base) => base.copyWith(
+    port: int.tryParse(port.text.trim()) ?? -1,
+    root: root.text.trim(),
+    username: user.text.trim(),
+    password: pass.text,
+    tls: tls,
+    longName: longName.text.trim(),
+    shortName: shortName.text.trim(),
+    channels: [
+      for (final c in channels)
+        MeshMqttChannel(name: c.name.text.trim(), psk: c.psk.text.trim()),
+    ],
+  );
+
+  void dispose() {
+    for (final c in [port, root, user, pass, longName, shortName]) {
+      c.dispose();
+    }
+    for (final c in channels) {
+      c.dispose();
+    }
+  }
+}
+
+class _ChannelDraft {
+  _ChannelDraft(String name, String psk)
+    : name = TextEditingController(text: name),
+      psk = TextEditingController(text: psk);
+
+  final TextEditingController name;
+  final TextEditingController psk;
+  bool hidden = true;
+
+  void dispose() {
+    name.dispose();
+    psk.dispose();
+  }
 }

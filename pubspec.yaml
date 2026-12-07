@@ -1,7 +1,7 @@
 name: cb_funk
 description: CB-Funk - CB-Funkgeraet als App (MQTT-VoIP)
 publish_to: "none"
-version: 1.4.27+59
+version: 1.4.28+60
 
 environment:
   sdk: ">=3.11.0 <4.0.0"
@@ -25,6 +25,7 @@ dependencies:
   geolocator: ^14.0.2     # Windows-Standortfreigabe
   camera_windows: ^0.3.1
   camera_platform_interface: ^2.15.1
+  pointycastle: ^4.0.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
