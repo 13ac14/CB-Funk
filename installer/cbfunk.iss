@@ -49,6 +49,11 @@ Type: files; Name: "{app}\window_manager_plugin.dll"
 Type: files; Name: "{app}\screen_retriever_windows_plugin.dll"
 
 [Files]
+; Enthaelt auch Fremdsoftware, jeweils unveraendert und mit Lizenz-/Quellenhinweis:
+;   {app}\rtlsdr.dll           RTL-SDR Blog V1.4.1, GPL-2.0  (COPYING-/README-rtl-sdr.txt)
+;   {app}\tools\zadig.exe     Zadig 2.9 (Akeo), GPL-3.0     (tools\COPYING-/README-zadig.txt)
+;     Zadig richtet den WinUSB-Treiber fuer den RTL-SDR-Stick ein und wird nur
+;     auf Knopfdruck im SDR-Fenster gestartet (Windows fragt nach Adminrechten).
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Registry]

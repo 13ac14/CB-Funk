@@ -19,8 +19,10 @@ import 'widgets/radio_button.dart';
 import '../services/packet_radio_service.dart';
 import '../services/packet_telnet_service.dart';
 import '../services/meshtastic/mesh_service.dart';
+import '../services/sdr/sdr_service.dart';
 import '../services/sstv_service.dart';
 import 'meshtastic_overlay.dart';
+import 'sdr_overlay.dart';
 
 class RadioScreen extends StatefulWidget {
   const RadioScreen({super.key});
@@ -42,6 +44,10 @@ class _RadioScreenState extends State<RadioScreen> {
   MeshService? _meshService;
   bool _meshOpen = false;
 
+  /// SDR-Empfang (Windows, Phase 1 nur Empfang): laeuft unabhaengig vom Fenster
+  SdrService? _sdrService;
+  bool _sdrOpen = false;
+
   @override
   void initState() {
     super.initState();
@@ -52,6 +58,10 @@ class _RadioScreenState extends State<RadioScreen> {
       _packetTelnet = PacketTelnetService(defaultCallSign: () => radio.callSign)
         ..load();
       _meshService = MeshService()..load();
+      final sdr = SdrService(radio)..load();
+      _sdrService = sdr;
+      radio.externalCarrier = sdr.carrierOn;
+      radio.externalSMeter = sdr.sMeterLevel;
     }
   }
 
@@ -61,6 +71,14 @@ class _RadioScreenState extends State<RadioScreen> {
     _packetRadioService?.dispose();
     _packetTelnet?.dispose();
     _meshService?.dispose();
+    final sdr = _sdrService;
+    if (sdr != null) {
+      if (sdr.radio.externalCarrier == sdr.carrierOn) {
+        sdr.radio.externalCarrier = null;
+      }
+      sdr.radio.externalSMeter = null;
+      sdr.dispose();
+    }
     super.dispose();
   }
 
@@ -177,6 +195,12 @@ class _RadioScreenState extends State<RadioScreen> {
               MeshtasticOverlay(
                 service: _meshService!,
                 onClose: () => setState(() => _meshOpen = false),
+              ),
+            if (Platform.isWindows && _sdrOpen && _sdrService != null)
+              SdrOverlay(
+                sdr: _sdrService!,
+                radio: r,
+                onClose: () => setState(() => _sdrOpen = false),
               ),
           ],
         ),
@@ -620,7 +644,7 @@ class _RadioScreenState extends State<RadioScreen> {
                   flex: 8,
                   child: _desktopCard(
                     wood: true,
-                    child: _SpectrumAnalyzer(radio: r),
+                    child: _SpectrumAnalyzer(radio: r, sdr: _sdrService),
                   ),
                 ),
                 const SizedBox(width: 8),
@@ -857,6 +881,12 @@ class _RadioScreenState extends State<RadioScreen> {
                 'MESH',
                 () => setState(() => _meshOpen = !_meshOpen),
                 active: _meshOpen,
+              ),
+            if (_sdrService != null)
+              key(
+                'SDR',
+                () => setState(() => _sdrOpen = !_sdrOpen),
+                active: _sdrOpen || _sdrService!.running,
               ),
           ]),
       ],
@@ -1166,8 +1196,11 @@ class _RadioScreenState extends State<RadioScreen> {
 }
 
 class _SpectrumAnalyzer extends StatefulWidget {
-  const _SpectrumAnalyzer({required this.radio});
+  const _SpectrumAnalyzer({required this.radio, this.sdr});
   final RadioController radio;
+
+  /// SDR-Empfang: laeuft er, kommen seine Kanalbalken zusaetzlich ins Bild
+  final SdrService? sdr;
 
   @override
   State<_SpectrumAnalyzer> createState() => _SpectrumAnalyzerState();
@@ -1237,6 +1270,25 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
                 const Color(0xFF8FDB72),
               ),
               const Spacer(),
+              // Legende nur bei laufendem SDR (sonst alles wie bisher)
+              AnimatedBuilder(
+                animation: _pulse,
+                builder: (context, _) => widget.sdr?.spectrum == null
+                    ? const SizedBox.shrink()
+                    : const Padding(
+                        key: Key('spectrum-sdr-legend'),
+                        padding: EdgeInsets.only(right: 8),
+                        child: Text(
+                          '▮ SDR',
+                          style: TextStyle(
+                            color: _sdrBarColor,
+                            fontSize: 10,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 0.6,
+                          ),
+                        ),
+                      ),
+              ),
               const Text(
                 'SPECTRUM · 1–80',
                 style: TextStyle(
@@ -1265,11 +1317,14 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
                   localActivity,
                 );
               }
+              final sdr = widget.sdr?.spectrum;
               return CustomPaint(
                 painter: _SpectrumPainter(
                   levels: levels,
                   currentChannel: radio.channel,
                   phase: _pulse.value,
+                  sdrBars: sdr?.bars,
+                  sdrBusy: sdr?.busy,
                 ),
                 size: Size.infinite,
               );
@@ -1317,16 +1372,25 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
   );
 }
 
+/// Farbe der SDR-Balken im Haupt-Spektrum
+const Color _sdrBarColor = Color(0xFF5CC8FF);
+
 class _SpectrumPainter extends CustomPainter {
   const _SpectrumPainter({
     required this.levels,
     required this.currentChannel,
     required this.phase,
+    this.sdrBars,
+    this.sdrBusy,
   });
 
   final List<double> levels;
   final int currentChannel;
   final double phase;
+
+  /// SDR-Bandbild (0..1 je Kanal) oder null = SDR aus
+  final List<double>? sdrBars;
+  final List<bool>? sdrBusy;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1388,6 +1452,25 @@ class _SpectrumPainter extends CustomPainter {
     );
 
     final channelWidth = plot.width / 80;
+    // SDR-Balken hinter den bisherigen Balken
+    final sdr = sdrBars;
+    if (sdr != null) {
+      for (var i = 0; i < 80 && i < sdr.length; i++) {
+        final level = sdr[i].clamp(0.0, 1.0).toDouble();
+        if (level <= 0.01) continue;
+        final barHeight = plot.height * level;
+        final busy = sdrBusy != null && i < sdrBusy!.length && sdrBusy![i];
+        canvas.drawRect(
+          Rect.fromLTWH(
+            plot.left + i * channelWidth + 0.6,
+            plot.bottom - barHeight,
+            math.max(1.0, channelWidth - 1.2),
+            barHeight,
+          ),
+          Paint()..color = _sdrBarColor.withValues(alpha: busy ? 0.55 : 0.32),
+        );
+      }
+    }
     for (var i = 0; i < 80; i++) {
       var level = i < levels.length
           ? levels[i].clamp(0.0, 1.0).toDouble()
@@ -1411,6 +1494,24 @@ class _SpectrumPainter extends CustomPainter {
           ? const Color(0xFFFFC34D)
           : const Color(0xFF56D27C);
       canvas.drawRect(bar, Paint()..color = color.withValues(alpha: 0.9));
+    }
+
+    // Oberkante der SDR-Balken bleibt sichtbar, auch wenn ein anderer
+    // Balken darueber liegt
+    if (sdr != null) {
+      for (var i = 0; i < 80 && i < sdr.length; i++) {
+        final level = sdr[i].clamp(0.0, 1.0).toDouble();
+        if (level <= 0.01) continue;
+        final y = plot.bottom - plot.height * level;
+        final busy = sdrBusy != null && i < sdrBusy!.length && sdrBusy![i];
+        canvas.drawLine(
+          Offset(plot.left + i * channelWidth + 0.6, y),
+          Offset(plot.left + (i + 1) * channelWidth - 0.6, y),
+          Paint()
+            ..color = busy ? const Color(0xFFE6F7FF) : _sdrBarColor
+            ..strokeWidth = 1.6,
+        );
+      }
     }
 
     if (currentChannel >= 1 && currentChannel <= 80) {
@@ -1457,7 +1558,9 @@ class _SpectrumPainter extends CustomPainter {
   bool shouldRepaint(_SpectrumPainter oldDelegate) =>
       oldDelegate.currentChannel != currentChannel ||
       oldDelegate.phase != phase ||
-      !listEquals(oldDelegate.levels, levels);
+      !listEquals(oldDelegate.levels, levels) ||
+      !listEquals(oldDelegate.sdrBars, sdrBars) ||
+      !listEquals(oldDelegate.sdrBusy, sdrBusy);
 }
 
 class _WoodGrainPainter extends CustomPainter {

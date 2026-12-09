@@ -90,6 +90,23 @@ if(PLUGIN_BUNDLED_LIBRARIES)
     COMPONENT Runtime)
 endif()
 
+# SDR-Empfang: rtlsdr.dll (RTL-SDR Blog V1.4.1, GPL-2.0) samt Lizenzhinweis
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/sdr/rtlsdr.dll"
+  "${CMAKE_CURRENT_SOURCE_DIR}/sdr/COPYING-rtl-sdr.txt"
+  "${CMAKE_CURRENT_SOURCE_DIR}/sdr/README-rtl-sdr.txt"
+  DESTINATION "${INSTALL_BUNDLE_LIB_DIR}"
+  COMPONENT Runtime)
+
+# USB-Treiber fuer den RTL-SDR-Stick: Zadig 2.9 (Akeo, GPL-3.0, unveraendert)
+# samt Lizenz- und Quellenhinweis nach <Programmordner>	ools
+install(FILES
+  "${CMAKE_CURRENT_SOURCE_DIR}/tools/zadig.exe"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tools/COPYING-zadig.txt"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tools/README-zadig.txt"
+  DESTINATION "${CMAKE_INSTALL_PREFIX}/tools"
+  COMPONENT Runtime)
+
 # Visual-C++-Laufzeit (msvcp140.dll, vcruntime140*.dll) direkt neben die exe
 # legen. Dann startet die App auch auf PCs ohne (oder mit veralteter)
 # "Visual C++ Redistributable" - auch die portable Version.

@@ -883,10 +883,13 @@ class AudioEngine {
       return;
     }
 
-    // Sprecher-Timeout (kein Paket mehr)
+    // Sprecher-Timeout (kein Paket mehr). Ein kurzer Rest unter der
+    // Vorpuffer-Schwelle (z. B. Durchgangsende einer Bruecke/SVXLink) wird
+    // nie abgespielt, der Puffer also nie leer - ohne "|| !_primed" bliebe
+    // der Empfang (S-Meter, Spektrum, SCAN) haengen bis zur naechsten PTT.
     if (_talker != null &&
         DateTime.now().difference(_lastRx).inMilliseconds > 300 &&
-        _fifo.isEmpty) {
+        (_fifo.isEmpty || !_primed)) {
       _endTalker();
     }
 
@@ -1011,6 +1014,10 @@ class AudioEngine {
   final AudioRecorder _gwRec = AudioRecorder();
   StreamSubscription<Uint8List>? _gwSub;
   bool _gwRunning = false;
+
+  /// Gateway tastet gerade das Funkgeraet (Netz -> Funk): ein SDR hoert dann
+  /// die eigene Aussendung, das ist kein Empfang
+  bool get gatewayKeyed => _gwRunning && _gwState != 0;
   final List<int> _gwPcm = <int>[];
   int? _gwOdd;
   final ListQueue<Float64List> _gwPre = ListQueue<Float64List>();
@@ -1457,11 +1464,17 @@ class AudioEngine {
   /// Netz -> Funk: Sprache aus dem Puffer, PTT/Weckton steuern
   void _tickGateway(Int16List out) {
     final now = DateTime.now();
+    // Wie im Normalbetrieb: ein Rest unter der Vorpuffer-Schwelle haelt den
+    // Sprecher sonst fuer immer fest (Gateway tastet nie, bleibt "belegt")
     if (_talker != null &&
         now.difference(_lastRx).inMilliseconds > 300 &&
-        _fifo.isEmpty) {
+        (_fifo.isEmpty ||
+            (_gwState == 0 &&
+                !AudioPacket.isDigitalModulation(_rxMod) &&
+                _fifo.length < _frame * 3))) {
       _talker = null;
       _primed = false;
+      if (_gwState == 0) _fifo.clear();
     }
     final hasTalker = _talker != null;
     final testing = _gwTestTicks > 0;

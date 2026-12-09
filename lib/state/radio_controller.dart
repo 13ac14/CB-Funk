@@ -84,7 +84,20 @@ class RadioController extends ChangeNotifier
   bool get rxIndicator => _rxIndicator;
 
   void _onLevel(double v) {
-    final level = v.clamp(0.0, 1.0).toDouble();
+    var level = v.clamp(0.0, 1.0).toDouble();
+    // Externer Empfaenger (SDR): die staerkere Quelle zaehlt. Beim Senden,
+    // Papagei und waehrend das Gateway selbst sendet zeigt das S-Meter wie
+    // bisher die eigene Modulation - der SDR wuerde sonst die eigene
+    // Aussendung als Empfang anzeigen.
+    final external = externalSMeter;
+    if (external != null &&
+        power &&
+        !transmitting &&
+        !parrot &&
+        !audio.gatewayKeyed) {
+      final e = external().clamp(0.0, 1.0).toDouble();
+      if (e > level) level = e;
+    }
     final smoothing = level > _smoothedSMeter ? 0.45 : 0.14;
     _smoothedSMeter += (level - _smoothedSMeter) * smoothing;
     if (_smoothedSMeter < 0.005) _smoothedSMeter = 0;
@@ -1269,6 +1282,16 @@ class RadioController extends ChangeNotifier
 
   // ---------- Suchlauf ----------
   Timer? _scanTimer;
+
+  /// Optional: Traeger-Erkennung eines externen Empfaengers (SDR). Meldet er
+  /// ein Signal auf dem Kanal, verweilt der Suchlauf dort. Ohne Eintrag
+  /// verhaelt sich SCAN wie bisher.
+  bool Function(int channel)? externalCarrier;
+
+  /// Optional: S-Meter-Pegel (0..1, Skala S1..S9+40) eines externen
+  /// Empfaengers (SDR) fuer den eingestellten Kanal. Ohne Eintrag zeigt das
+  /// S-Meter wie bisher nur den Netz-Empfang.
+  double Function()? externalSMeter;
   DateTime _scanHold = DateTime.fromMillisecondsSinceEpoch(0);
 
   void toggleScan() {
@@ -1301,7 +1324,9 @@ class RadioController extends ChangeNotifier
   void _scanTick() {
     if (!power || transmitting || parrot) return;
     final now = DateTime.now();
-    if (audio.rxActive) _scanHold = now.add(const Duration(seconds: 3));
+    if (audio.rxActive || (externalCarrier?.call(channel) ?? false)) {
+      _scanHold = now.add(const Duration(seconds: 3));
+    }
     if (now.isBefore(_scanHold)) return; // Signal gefunden: kurz verweilen
     channel = channel % CbChannels.count + 1;
     mqtt.joinChannel(channel);
