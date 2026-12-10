@@ -30,7 +30,7 @@ class PacketModeSwitch extends StatelessWidget {
         onTap: () => telnet.setMode(PacketMode.radio),
       ),
       _segment(
-        'TELNET',
+        telnet.unreadTalk > 0 ? 'TELNET ✉' : 'TELNET',
         tooltip: 'Packet-Knoten über das Internet (${telnet.targetLabel})',
         active: telnet.mode == PacketMode.telnet,
         left: false,
@@ -96,7 +96,17 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
   PacketTelnetService get _t => widget.telnet;
 
   @override
+  void initState() {
+    super.initState();
+    // Nach dem Aufbau: Fenster sichtbar, Nachrichten gelten als gelesen
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _t.setViewVisible(true);
+    });
+  }
+
+  @override
   void dispose() {
+    _t.setViewVisible(false);
     _input.dispose();
     _inputFocus.dispose();
     _draft?.dispose();
@@ -112,6 +122,16 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
     } catch (e) {
       _toast('$e');
     }
+    _inputFocus.requestFocus();
+  }
+
+  /// "TALK <call> " ins Eingabefeld, Text dahinter tippen, Enter sendet
+  void _reply(String call) {
+    final text = 'TALK $call ';
+    _input.value = TextEditingValue(
+      text: text,
+      selection: TextSelection.collapsed(offset: text.length),
+    );
     _inputFocus.requestFocus();
   }
 
@@ -153,6 +173,10 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
         _bar(),
         const SizedBox(height: 8),
         Expanded(child: _draft != null ? _settings(_draft!) : _terminal()),
+        if (_draft == null && _t.connected && _t.stationsAtNode.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          _stationsRow(),
+        ],
         const SizedBox(height: 6),
         _inputRow(),
         const SizedBox(height: 4),
@@ -253,7 +277,9 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
                 itemBuilder: (context, index) {
                   final i = count - 1 - index;
                   if (i == lines.length) return _lineText(pending, null);
-                  return _lineText(lines[i].text, lines[i].kind);
+                  final line = lines[i];
+                  if (line.kind == TelnetLineKind.talk) return _talkLine(line);
+                  return _lineText(line.text, line.kind);
                 },
               ),
             ),
@@ -275,6 +301,80 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
       fontStyle: kind == TelnetLineKind.system
           ? FontStyle.italic
           : FontStyle.normal,
+    ),
+  );
+
+  /// Private Nachricht (TALK): hervorgehoben, mit ANTWORTEN
+  Widget _talkLine(TelnetLine line) {
+    final from = line.from ?? '?';
+    return Container(
+      margin: const EdgeInsets.symmetric(vertical: 2),
+      padding: const EdgeInsets.fromLTRB(6, 3, 3, 3),
+      decoration: BoxDecoration(
+        color: const Color(0xFF3A2410),
+        border: Border.all(color: _accent),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.mail_outline, size: 14, color: _accent),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              '$from: ${line.text}',
+              style: const TextStyle(
+                fontFamily: 'Consolas',
+                fontFamilyFallback: ['Courier New', 'monospace'],
+                fontSize: 11,
+                height: 1.25,
+                color: _text,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Tooltip(
+            message: 'Antwort an $from (TALK)',
+            child: _button(
+              'ANTWORTEN',
+              active: true,
+              onPressed: _t.connected ? () => _reply(from) : null,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Stationen aus der Nutzerliste: Klick = TALK an diese Station
+  Widget _stationsRow() => SizedBox(
+    height: 26,
+    child: Row(
+      children: [
+        const Text(
+          'AM KNOTEN:',
+          style: TextStyle(
+            color: _title,
+            fontSize: 9,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _t.stationsAtNode.length,
+            separatorBuilder: (_, _) => const SizedBox(width: 4),
+            itemBuilder: (context, i) {
+              final call = _t.stationsAtNode[i];
+              return Tooltip(
+                message: 'Nachricht an $call (TALK)',
+                child: _button(call, onPressed: () => _reply(call)),
+              );
+            },
+          ),
+        ),
+      ],
     ),
   );
 
@@ -306,6 +406,14 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
         Tooltip(
           message: 'Zuletzt gehörte Stationen (MH)',
           child: _button('MH', onPressed: online ? () => _send('MH') : null),
+        ),
+        const SizedBox(width: 4),
+        Tooltip(
+          message: 'Wer ist gerade am Knoten angemeldet? (USER)',
+          child: _button(
+            'WER IST DA?',
+            onPressed: online ? () => _send('U') : null,
+          ),
         ),
         IconButton(
           tooltip: 'Anzeige leeren',

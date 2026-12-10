@@ -11,6 +11,7 @@ import 'package:cb_funk/main.dart' show DesktopCanvas;
 import 'package:cb_funk/services/mqtt_service.dart';
 import 'package:cb_funk/services/packet_telnet_service.dart';
 import 'package:cb_funk/state/radio_controller.dart';
+import 'package:cb_funk/ui/packet_telnet_panel.dart';
 import 'package:cb_funk/ui/radio_screen.dart';
 import 'package:cb_funk/ui/theme.dart';
 
@@ -85,7 +86,30 @@ class _FakeNode {
       );
       return;
     }
-    switch (line.toUpperCase()) {
+    final upper = line.toUpperCase();
+    if (upper.startsWith('TALK ')) {
+      // MO0NET (geprueft am 09.12.2026): "Msg sent" bzw. "No User"
+      final to = upper.split(RegExp(r'\s+'))[1];
+      s.add(
+        latin1.encode(
+          'moers:MO0NET> ${to == 'DL1ABC' ? 'Msg sent' : 'No User'}\n\r'
+          '*** $call de MO0NET ==>',
+        ),
+      );
+      return;
+    }
+    switch (upper) {
+      case 'U':
+        s.add(
+          latin1.encode(
+            'moers:MO0NET> Users:\n\r'
+            'Host(MO0NET)    Circuit(DB0XYZ DO2ABC)\n\r'
+            'Uplink(DL1ABC)   P9 198.51.100.7\n\r'
+            'Uplink(dl2xyz-3) P9 198.51.100.8\n\r'
+            'Uplink($call)   P9 192.0.2.1\n\r'
+            '*** $call de MO0NET ==>',
+          ),
+        );
       case 'MH':
         s.add(
           latin1.encode(
@@ -387,6 +411,178 @@ void main() {
       expect(t.state, TelnetState.connected);
       await _until(() => t.pending.endsWith('==>'));
       expect(_texts(t, TelnetLineKind.sent).last, 'Login: 13CT5');
+    });
+  });
+
+  group('Private Nachrichten (TALK) und Nutzerliste', () {
+    late _FakeNode node;
+    late PacketTelnetService t;
+    var alerts = 0;
+
+    Future<void> connectTo() async {
+      alerts = 0;
+      node = await _FakeNode.start();
+      t = PacketTelnetService(
+        defaultCallSign: () => '13CT5',
+        logoutTimeout: const Duration(milliseconds: 300),
+        alert: () => alerts++,
+      );
+      t.settings = const TelnetSettings().copyWith(
+        host: '127.0.0.1',
+        port: node.port,
+      );
+      await t.connect();
+      await _until(() => t.pending.endsWith('==>'));
+    }
+
+    setUp(() => SharedPreferences.setMockInitialValues({}));
+    tearDown(() async {
+      t.dispose();
+      await node.close();
+    });
+
+    test('Nachricht direkt hinter der Eingabeaufforderung (MO0NET)', () async {
+      await connectTo();
+      // Genau so bei MO0NET angekommen (09.12.2026), ohne neue Aufforderung
+      node.push(
+        latin1.encode(
+          'Msg from 13ct5 (use TALK to reply): Test von 13CT5-1\n\r',
+        ),
+      );
+      await _until(() => _texts(t, TelnetLineKind.talk).isNotEmpty);
+      final talk = t.lines.last;
+      expect(talk.kind, TelnetLineKind.talk);
+      expect(talk.from, '13CT5');
+      expect(talk.text, 'Test von 13CT5-1');
+      // Die Aufforderung davor bleibt als normale Zeile stehen
+      expect(t.lines[t.lines.length - 2].text, '*** 13CT5 de MO0NET ==>');
+      expect(t.lines[t.lines.length - 2].kind, TelnetLineKind.received);
+      expect(t.lastTalkFrom, '13CT5');
+      expect(alerts, 1);
+      // Fenster zu: ungelesen; Fenster sichtbar: gelesen
+      expect(t.unreadTalk, 1);
+      t.setViewVisible(true);
+      expect(t.unreadTalk, 0);
+      node.push(
+        latin1.encode('Msg from dl1abc (use TALK to reply): Hallo\n\r'),
+      );
+      await _until(() => _texts(t, TelnetLineKind.talk).length == 2);
+      expect(t.lines.last.from, 'DL1ABC');
+      expect(t.unreadTalk, 0);
+      expect(alerts, 2);
+      t.setViewVisible(false);
+    });
+
+    test(
+      'Nachricht als eigene Zeile; Fremdtext wird nicht verwechselt',
+      () async {
+        await connectTo();
+        node.push(
+          latin1.encode(
+            '\n\rMsg from do2abc-7 (use TALK to reply): 73 und gn8\n\r'
+            'DL1ABC: Msg from mir: das ist Chattext\n\r',
+          ),
+        );
+        await _until(
+          () => _texts(t).contains('DL1ABC: Msg from mir: das ist Chattext'),
+        );
+        expect(_texts(t, TelnetLineKind.talk), ['73 und gn8']);
+        expect(
+          t.lines.firstWhere((l) => l.kind == TelnetLineKind.talk).from,
+          'DO2ABC-7',
+        );
+        expect(alerts, 1);
+      },
+    );
+
+    test('TALK an nicht angemeldete Station: verständlicher Hinweis', () async {
+      await connectTo();
+      t.send('TALK CT1NET Hallo');
+      await _until(() => _texts(t).contains('moers:MO0NET> No User'));
+      expect(
+        _texts(t, TelnetLineKind.system).last,
+        startsWith('CT1NET ist gerade nicht am Knoten angemeldet'),
+      );
+      expect(node.lines.last, 'TALK CT1NET Hallo');
+
+      // Zugestellt: kein Hinweis
+      final hints = _texts(t, TelnetLineKind.system).length;
+      t.send('TALK DL1ABC Hallo');
+      await _until(() => _texts(t).contains('moers:MO0NET> Msg sent'));
+      expect(_texts(t, TelnetLineKind.system).length, hints);
+    });
+
+    test('WER IST DA? (U): Stationen ohne das eigene Rufzeichen', () async {
+      await connectTo();
+      t.send('U');
+      await _until(() => _texts(t).contains('Uplink(13CT5)   P9 192.0.2.1'));
+      expect(t.stationsAtNode, ['DL1ABC', 'DL2XYZ-3']);
+      // Neue Abfrage beginnt eine neue Liste
+      t.send('u');
+      expect(t.stationsAtNode, isEmpty);
+      await _until(() => t.stationsAtNode.length == 2);
+      expect(t.stationsAtNode, ['DL1ABC', 'DL2XYZ-3']);
+      expect(alerts, 0);
+    });
+
+    testWidgets('Fenster: hervorgehoben, ANTWORTEN, WER IST DA?', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(900, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.runAsync(() async {
+        await connectTo();
+        node.push(
+          latin1.encode(
+            'Msg from 13ct5 (use TALK to reply): Test von 13CT5-1\n\r',
+          ),
+        );
+        await _until(() => t.unreadTalk == 1);
+      });
+      expect(alerts, 1);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: const EdgeInsets.all(8),
+              child: PacketTelnetView(telnet: t),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      // Sichtbar: gelesen
+      expect(t.unreadTalk, 0);
+      expect(find.text('13CT5: Test von 13CT5-1'), findsOneWidget);
+      expect(find.text('TELNET'), findsOneWidget);
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'ANTWORTEN'));
+      await tester.pump();
+      final input = tester.widget<TextField>(find.byType(TextField));
+      expect(input.controller!.text, 'TALK 13CT5 ');
+      expect(input.controller!.selection.baseOffset, 'TALK 13CT5 '.length);
+
+      await tester.tap(find.widgetWithText(OutlinedButton, 'WER IST DA?'));
+      await tester.runAsync(() => _until(() => t.stationsAtNode.length == 2));
+      await tester.pump();
+      expect(node.lines.last, 'U');
+      expect(find.text('AM KNOTEN:'), findsOneWidget);
+      await tester.tap(find.widgetWithText(OutlinedButton, 'DL2XYZ-3'));
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'TALK DL2XYZ-3 ',
+      );
+
+      // Fenster zu: neue Nachricht zaehlt als ungelesen
+      await tester.pumpWidget(const SizedBox());
+      await tester.runAsync(() async {
+        node.push(latin1.encode('Msg from dl1abc (use TALK to reply): Hi\n\r'));
+        await _until(() => t.unreadTalk == 1);
+      });
+      expect(alerts, 2);
     });
   });
 

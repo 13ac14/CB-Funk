@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_logger.dart';
@@ -202,7 +203,9 @@ class PacketTelnetService extends ChangeNotifier {
     this.connectTimeout = const Duration(seconds: 8),
     this.logoutTimeout = const Duration(seconds: 2),
     this.maxLines = 2000,
-  }) : _defaultCallSign = defaultCallSign;
+    void Function()? alert,
+  }) : _defaultCallSign = defaultCallSign,
+       _alert = alert ?? _systemAlert;
 
   static const String _settingsKey = 'pktTelnet';
   static const String _modeKey = 'pktMode';
@@ -213,7 +216,38 @@ class PacketTelnetService extends ChangeNotifier {
     caseSensitive: false,
   );
 
+  /// Private Nachricht von TheNetNode (TALK), z. B. bei MO0NET:
+  /// "Msg from 13ct5 (use TALK to reply): Test" – Absender ohne SSID und
+  /// klein geschrieben, oft direkt hinter der Eingabeaufforderung "==>"
+  static final RegExp talkMessage = RegExp(
+    r'Msg from ([A-Za-z0-9/]+(?:-\d{1,2})?)\s*(?:\([^)]*\))?\s*:\s?(.*)$',
+    caseSensitive: false,
+  );
+
+  /// Eintrag in der Nutzerliste (U): "Uplink(13CT5)   P9 …"
+  static final RegExp _uplink = RegExp(
+    r'\bUplink\(([A-Za-z0-9/]+(?:-\d{1,2})?)\)',
+    caseSensitive: false,
+  );
+
+  /// TALK an jemanden, der nicht angemeldet ist ("No User", "No such User!")
+  static final RegExp _noUser = RegExp(
+    r'\bNo (such )?User\b',
+    caseSensitive: false,
+  );
+
+  /// Eigene Befehle: TALK <call> … bzw. U/USER
+  static final RegExp _talkCommand = RegExp(
+    r'^\s*TA(?:LK?)?\s+(\S+)',
+    caseSensitive: false,
+  );
+  static final RegExp _userCommand = RegExp(
+    r'^\s*U(?:S(?:E(?:RS?)?)?)?\s*$',
+    caseSensitive: false,
+  );
+
   final String Function() _defaultCallSign;
+  final void Function() _alert;
   final Duration connectTimeout;
   final Duration logoutTimeout;
   final int maxLines;
@@ -226,6 +260,18 @@ class PacketTelnetService extends ChangeNotifier {
   /// Empfangene Zeilen (aelteste zuerst) und angefangene Zeile
   final List<TelnetLine> lines = <TelnetLine>[];
   String pending = '';
+
+  /// Stationen am Knoten laut letzter Nutzerliste (U), ohne einen selbst
+  final List<String> stationsAtNode = <String>[];
+
+  /// Private Nachrichten, die eingingen, waehrend das Telnet-Fenster zu war
+  int unreadTalk = 0;
+
+  /// Absender der letzten privaten Nachricht
+  String? lastTalkFrom;
+
+  bool _viewVisible = false;
+  String? _talkTarget;
 
   Socket? _socket;
   StreamSubscription<List<int>>? _sub;
@@ -313,6 +359,8 @@ class PacketTelnetService extends ChangeNotifier {
     status = 'Verbinde mit ${settings.name.isEmpty ? host : settings.name} …';
     _closing = false;
     _loggedIn = false;
+    _talkTarget = null;
+    stationsAtNode.clear();
     _notify();
     final Socket socket;
     try {
@@ -372,7 +420,7 @@ class PacketTelnetService extends ChangeNotifier {
     final decoder = _decoder;
     if (decoder == null) return;
     for (final line in decoder.add(data)) {
-      _addLine(line, TelnetLineKind.received);
+      _receive(line);
     }
     pending = decoder.pending;
     if (settings.autoLogin &&
@@ -387,6 +435,59 @@ class PacketTelnetService extends ChangeNotifier {
       _sendLine(call);
     }
     _notify();
+  }
+
+  /// Empfangene Zeile: private Nachrichten, Nutzerliste und "No User"
+  /// erkennen, alles andere unveraendert anzeigen
+  void _receive(String line) {
+    final talk = talkMessage.firstMatch(line);
+    if (talk != null) {
+      final prefix = line.substring(0, talk.start).trimRight();
+      if (prefix.isEmpty || prefix.endsWith('==>')) {
+        if (prefix.isNotEmpty) _addLine(prefix, TelnetLineKind.received);
+        final from = talk.group(1)!.toUpperCase();
+        _addLine(talk.group(2)!.trimRight(), TelnetLineKind.talk, from: from);
+        lastTalkFrom = from;
+        if (!_viewVisible) unreadTalk++;
+        AppLogger.info('TELNET', 'Private Nachricht von $from');
+        try {
+          _alert();
+        } catch (_) {}
+        return;
+      }
+    }
+    _addLine(line, TelnetLineKind.received);
+    final own = loginCallSign.split('-').first;
+    for (final m in _uplink.allMatches(line)) {
+      final call = m.group(1)!.toUpperCase();
+      if (call.split('-').first == own || stationsAtNode.contains(call)) {
+        continue;
+      }
+      stationsAtNode.add(call);
+    }
+    final target = _talkTarget;
+    if (target != null && _noUser.hasMatch(line)) {
+      _talkTarget = null;
+      _addSystem(
+        '$target ist gerade nicht am Knoten angemeldet – TALK erreicht nur '
+        'angemeldete Stationen (WER IST DA? zeigt, wer da ist)',
+      );
+    }
+  }
+
+  static void _systemAlert() {
+    unawaited(
+      SystemSound.play(SystemSoundType.alert).catchError((Object _) {}),
+    );
+  }
+
+  /// Das Telnet-Fenster ist sichtbar: neue Nachrichten gelten als gelesen
+  void setViewVisible(bool visible) {
+    _viewVisible = visible;
+    if (visible && unreadTalk > 0) {
+      unreadTalk = 0;
+      _notify();
+    }
   }
 
   void _onClosed() {
@@ -456,6 +557,8 @@ class PacketTelnetService extends ChangeNotifier {
   void send(String text) {
     if (!connected) throw StateError('Nicht mit dem Telnet-Server verbunden');
     final line = text.replaceAll(RegExp(r'[\r\n]'), ' ');
+    _talkTarget = _talkCommand.firstMatch(line)?.group(1)?.toUpperCase();
+    if (_userCommand.hasMatch(line)) stationsAtNode.clear();
     final shown = pending.isEmpty ? line : '$pending$line';
     _addLine(shown, TelnetLineKind.sent);
     pending = '';
@@ -486,8 +589,8 @@ class PacketTelnetService extends ChangeNotifier {
 
   void _addSystem(String text) => _addLine(text, TelnetLineKind.system);
 
-  void _addLine(String text, TelnetLineKind kind) {
-    lines.add(TelnetLine(text, kind));
+  void _addLine(String text, TelnetLineKind kind, {String? from}) {
+    lines.add(TelnetLine(text, kind, from: from));
     if (lines.length > maxLines) {
       lines.removeRange(0, lines.length - maxLines);
     }
@@ -523,10 +626,12 @@ class PacketTelnetService extends ChangeNotifier {
   }
 }
 
-enum TelnetLineKind { received, sent, system }
+/// talk = private Nachricht (TALK) an einen selbst, Absender in [from]
+enum TelnetLineKind { received, sent, system, talk }
 
 class TelnetLine {
-  const TelnetLine(this.text, this.kind);
+  const TelnetLine(this.text, this.kind, {this.from});
   final String text;
   final TelnetLineKind kind;
+  final String? from;
 }

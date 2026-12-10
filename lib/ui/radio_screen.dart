@@ -871,11 +871,25 @@ class _RadioScreenState extends State<RadioScreen> {
               () => _openDigital(r, DigitalOverlayMode.sstv),
               active: _digitalOverlay == DigitalOverlayMode.sstv,
             ),
-            key(
-              'PKT · CH 24',
-              () => _openDigital(r, DigitalOverlayMode.packet),
-              active: _digitalOverlay == DigitalOverlayMode.packet,
-            ),
+            _packetTelnet == null
+                ? key(
+                    'PKT · CH 24',
+                    () => _openDigital(r, DigitalOverlayMode.packet),
+                    active: _digitalOverlay == DigitalOverlayMode.packet,
+                  )
+                // Hinweis auf ungelesene private Telnet-Nachrichten (TALK)
+                : ListenableBuilder(
+                    listenable: _packetTelnet!,
+                    builder: (context, _) {
+                      final unread = _packetTelnet!.unreadTalk > 0;
+                      return key(
+                        unread ? 'PKT · CH 24 ✉' : 'PKT · CH 24',
+                        () => _openDigital(r, DigitalOverlayMode.packet),
+                        active: _digitalOverlay == DigitalOverlayMode.packet,
+                        color: unread ? const Color(0xFFFFC666) : null,
+                      );
+                    },
+                  ),
             if (_meshService != null)
               key(
                 'MESH',
