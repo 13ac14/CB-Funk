@@ -14,6 +14,7 @@ import 'live_map_screen.dart';
 import 'digital_radio_overlay.dart';
 import 'station_menu.dart';
 import 'theme.dart';
+import 'widgets/baked_paint.dart';
 import 'widgets/knob.dart';
 import 'widgets/lcd_display.dart';
 import 'widgets/radio_button.dart';
@@ -115,11 +116,13 @@ class _RadioScreenState extends State<RadioScreen> {
           fit: StackFit.expand,
           children: [
             Container(
-              decoration: const BoxDecoration(
+              decoration: BoxDecoration(
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: [CbColors.bgTop, CbColors.bgBottom],
+                  colors: Platform.isWindows
+                      ? const [CbMetal.backdropTop, CbMetal.backdropBottom]
+                      : const [CbColors.bgTop, CbColors.bgBottom],
                 ),
               ),
               child: SafeArea(
@@ -221,22 +224,20 @@ class _RadioScreenState extends State<RadioScreen> {
         padding: EdgeInsets.all(Platform.isWindows ? 10 : 14),
         decoration: BoxDecoration(
           gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
+            begin: Platform.isWindows ? Alignment.topCenter : Alignment.topLeft,
+            end: Platform.isWindows
+                ? Alignment.bottomCenter
+                : Alignment.bottomRight,
             colors: Platform.isWindows
-                ? const [
-                    Color(0xFF42251A),
-                    Color(0xFF1D120D),
-                    Color(0xFF352017),
-                  ]
+                ? const [CbMetal.bodyTop, CbMetal.body, CbMetal.bodyBottom]
                 : const [Color(0xFF545B5A), Color(0xFF343A3C)],
           ),
-          borderRadius: BorderRadius.circular(24),
+          borderRadius: BorderRadius.circular(Platform.isWindows ? 14 : 24),
           border: Border.all(
             color: Platform.isWindows
-                ? const Color(0xFF9B6943)
+                ? CbMetal.edgeLight
                 : const Color(0xFF171A1B),
-            width: Platform.isWindows ? 2 : 3,
+            width: Platform.isWindows ? 1.6 : 3,
           ),
           boxShadow: [
             BoxShadow(
@@ -252,7 +253,7 @@ class _RadioScreenState extends State<RadioScreen> {
             if (Platform.isWindows)
               const Positioned.fill(
                 child: IgnorePointer(
-                  child: CustomPaint(painter: _WoodGrainPainter()),
+                  child: BakedPaint(painter: BrushedMetalPainter()),
                 ),
               ),
             LayoutBuilder(
@@ -331,9 +332,9 @@ class _RadioScreenState extends State<RadioScreen> {
     onPressed: onPressed,
     icon: Icon(icon, size: 20),
     style: IconButton.styleFrom(
-      foregroundColor: const Color(0xFFFFE2B2),
-      backgroundColor: const Color(0x88532818),
-      side: const BorderSide(color: Color(0xFFB97943)),
+      foregroundColor: CbMetal.text,
+      backgroundColor: const Color(0xFF2A2D30),
+      side: const BorderSide(color: CbMetal.edgeLight),
       minimumSize: const Size(28, 28),
       padding: EdgeInsets.zero,
       tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -347,23 +348,27 @@ class _RadioScreenState extends State<RadioScreen> {
   Widget _desktopLeftPanel(RadioController r) => Column(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     children: [
-      Text(
+      GlowText(
         'CB-FUNK',
         style: TextStyle(
           fontSize: 22,
           fontWeight: FontWeight.w900,
           letterSpacing: 1.3,
-          color: Platform.isWindows
-              ? const Color(0xFFFFD89B)
-              : const Color(0xFFE5E8E6),
+          color: Platform.isWindows ? CbMetal.cream : const Color(0xFFE5E8E6),
         ),
+        glow: Platform.isWindows
+            ? const Shadow(color: Color(0x80FFB84D), blurRadius: 10)
+            : null,
       ),
       const SizedBox(height: 3),
-      const Text(
+      Text(
         'CB-80 · FM · AM · USB · LSB',
         maxLines: 1,
         overflow: TextOverflow.clip,
-        style: TextStyle(fontSize: 9, color: CbColors.textDim),
+        style: TextStyle(
+          fontSize: 9,
+          color: Platform.isWindows ? CbMetal.text : CbColors.textDim,
+        ),
       ),
       const SizedBox(height: 12),
       if (Platform.isWindows) ...[
@@ -374,14 +379,14 @@ class _RadioScreenState extends State<RadioScreen> {
         Expanded(child: _speakerGrille()),
       const SizedBox(height: 8),
       _desktopPowerButton(r),
-      const Center(
+      Center(
         child: Text(
           'POWER',
           style: TextStyle(
             fontSize: 10,
             fontWeight: FontWeight.w700,
             letterSpacing: 1,
-            color: CbColors.textDim,
+            color: Platform.isWindows ? CbMetal.text : CbColors.textDim,
           ),
         ),
       ),
@@ -392,18 +397,8 @@ class _RadioScreenState extends State<RadioScreen> {
     final online = r.mqtt.state == LinkState.online;
     final moderation = r.mqtt.moderation;
     final stations = r.mqtt.stationEntries(r.callSign);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-      decoration: BoxDecoration(
-        color: Platform.isWindows
-            ? const Color(0xFF24150F)
-            : const Color(0xFF202426),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: Platform.isWindows ? const Color(0xFF29140D) : Colors.black54,
-          width: 1.5,
-        ),
-      ),
+    return _glass(
+      padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -425,7 +420,7 @@ class _RadioScreenState extends State<RadioScreen> {
               Text(
                 online ? '${r.stationsOnChannel}' : '—',
                 style: const TextStyle(
-                  color: Color(0xFFFFD89B),
+                  color: CbMetal.cream,
                   fontSize: 10,
                   fontWeight: FontWeight.w800,
                 ),
@@ -477,20 +472,17 @@ class _RadioScreenState extends State<RadioScreen> {
         gradient: const LinearGradient(
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
-          colors: [Color(0xFF6A4030), Color(0xFF180D0A)],
+          colors: [Color(0xFFB4BABE), Color(0xFF3A3E41)],
         ),
-        border: Border.all(color: const Color(0xFF9D6846), width: 2),
-        boxShadow: const [
-          BoxShadow(
+        border: Border.all(color: CbMetal.edgeDark, width: 1.5),
+        boxShadow: [
+          const BoxShadow(
             color: Color(0xA9000000),
             offset: Offset(0, 3),
             blurRadius: 5,
           ),
-          BoxShadow(
-            color: Color(0x558E5339),
-            offset: Offset(0, -1),
-            blurRadius: 1,
-          ),
+          if (r.power)
+            const BoxShadow(color: Color(0x40FF5040), blurRadius: 14),
         ],
       ),
       child: IconButton(
@@ -498,7 +490,9 @@ class _RadioScreenState extends State<RadioScreen> {
         onPressed: r.togglePower,
         icon: Icon(Icons.power_settings_new, color: color),
         style: IconButton.styleFrom(
-          backgroundColor: const Color(0xFF1B0D0C),
+          backgroundColor: r.power
+              ? const Color(0xFF3A1B1B)
+              : const Color(0xFF222527),
           side: BorderSide(color: color.withValues(alpha: 0.88), width: 1.5),
           shape: const CircleBorder(),
           minimumSize: const Size(46, 46),
@@ -509,21 +503,26 @@ class _RadioScreenState extends State<RadioScreen> {
     );
   }
 
-  Widget _speakerGrille() => Container(
+  Widget _speakerGrille() => Platform.isWindows
+      ? const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+          child: BakedPaint(
+            painter: _SpeakerPainter(),
+            child: SizedBox.expand(),
+          ),
+        )
+      : _speakerGrillePlain();
+
+  Widget _speakerGrillePlain() => Container(
     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 12),
     decoration: BoxDecoration(
-      color: Platform.isWindows
-          ? const Color(0xFF24150F)
-          : const Color(0xFF202426),
+      color: const Color(0xFF202426),
       borderRadius: BorderRadius.circular(16),
-      border: Border.all(
-        color: Platform.isWindows ? const Color(0xFF29140D) : Colors.black54,
-        width: 2,
-      ),
+      border: Border.all(color: Colors.black54, width: 2),
     ),
     child: Column(
       mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-      children: List.generate(Platform.isWindows ? 8 : 15, (index) {
+      children: List.generate(15, (index) {
         final firstFlex = index % 3 == 0 ? 3 : 5;
         return Row(
           children: [
@@ -539,9 +538,7 @@ class _RadioScreenState extends State<RadioScreen> {
   Widget _speakerSlot() => Container(
     height: 4,
     decoration: BoxDecoration(
-      color: Platform.isWindows
-          ? const Color(0xFF130B08)
-          : const Color(0xFF9AA09D),
+      color: const Color(0xFF9AA09D),
       borderRadius: BorderRadius.circular(4),
       boxShadow: const [
         BoxShadow(color: Colors.black54, offset: Offset(0, 1), blurRadius: 1),
@@ -630,7 +627,7 @@ class _RadioScreenState extends State<RadioScreen> {
                 Expanded(
                   flex: 8,
                   child: _desktopCard(
-                    wood: true,
+                    metal: true,
                     child: _SpectrumAnalyzer(radio: r, sdr: _sdrService),
                   ),
                 ),
@@ -638,7 +635,7 @@ class _RadioScreenState extends State<RadioScreen> {
                 Expanded(
                   flex: 2,
                   child: _desktopCard(
-                    wood: true,
+                    metal: true,
                     child: Center(
                       child: Knob(
                         label: 'KANAL',
@@ -668,7 +665,7 @@ class _RadioScreenState extends State<RadioScreen> {
                 Expanded(
                   flex: 11,
                   child: _desktopCard(
-                    wood: true,
+                    metal: true,
                     child: Center(
                       child: _knobs(r, knobSize, chromeStyle: true),
                     ),
@@ -678,7 +675,7 @@ class _RadioScreenState extends State<RadioScreen> {
                 Expanded(
                   flex: 12,
                   child: _desktopCard(
-                    wood: true,
+                    metal: true,
                     child: _desktopKeys(context, r, onShowMap: onShowMap),
                   ),
                 ),
@@ -694,20 +691,15 @@ class _RadioScreenState extends State<RadioScreen> {
 
   Widget _windowsStatus(RadioController r) {
     final online = r.mqtt.state == LinkState.online;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: BoxDecoration(
-        color: const Color(0xFF20140E),
-        borderRadius: BorderRadius.circular(9),
-        border: Border.all(color: const Color(0xFF3C2417)),
-      ),
+    return _glass(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      reflection: false,
       child: Row(
         children: [
           Icon(
             Icons.circle,
             size: 9,
-            color: online ? CbColors.online : const Color(0xFF84766B),
+            color: online ? CbColors.online : const Color(0xFF6E767B),
           ),
           const SizedBox(width: 8),
           Expanded(
@@ -718,8 +710,8 @@ class _RadioScreenState extends State<RadioScreen> {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                color: Color(0xFFE8D2B2),
-                fontSize: 10,
+                color: CbMetal.text,
+                fontSize: 11,
                 letterSpacing: 0.2,
               ),
             ),
@@ -728,9 +720,9 @@ class _RadioScreenState extends State<RadioScreen> {
           Text(
             r.modulation.label,
             style: const TextStyle(
-              color: Color(0xFFFFD08B),
+              color: CbMetal.cream,
               fontWeight: FontWeight.w800,
-              fontSize: 10,
+              fontSize: 11,
             ),
           ),
         ],
@@ -742,9 +734,10 @@ class _RadioScreenState extends State<RadioScreen> {
     children: [
       if (Platform.isWindows) const SizedBox(height: 24),
       SizedBox(
-        height: 132,
+        height: Platform.isWindows ? 138 : 132,
         child: _desktopCard(
-          wood: Platform.isWindows,
+          metal: Platform.isWindows,
+          screws: true,
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -775,26 +768,40 @@ class _RadioScreenState extends State<RadioScreen> {
     ],
   );
 
-  Widget _desktopCard({required Widget child, bool wood = false}) => Container(
-    width: double.infinity,
-    height: double.infinity,
-    padding: const EdgeInsets.all(9),
-    decoration: BoxDecoration(
-      color: wood ? null : const Color(0xFF414849),
-      gradient: wood
-          ? const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [Color(0xFF40261B), Color(0xFF281810)],
-            )
-          : null,
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(
-        color: wood ? const Color(0xFF21120C) : const Color(0xFF252A2B),
-        width: 2,
-      ),
+  Widget _desktopCard({
+    required Widget child,
+    bool metal = false,
+    bool screws = false,
+  }) => metal
+      ? BakedPaint(
+          painter: MetalPanelPainter(screws: screws),
+          child: SizedBox.expand(
+            child: Padding(padding: const EdgeInsets.all(11), child: child),
+          ),
+        )
+      : Container(
+          width: double.infinity,
+          height: double.infinity,
+          padding: const EdgeInsets.all(9),
+          decoration: BoxDecoration(
+            color: const Color(0xFF414849),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: const Color(0xFF252A2B), width: 2),
+          ),
+          child: child,
+        );
+
+  /// Eingelassenes dunkles Glasfeld (Stationsliste, Statusleiste)
+  Widget _glass({
+    required Widget child,
+    required EdgeInsets padding,
+    bool reflection = true,
+  }) => BakedPaint(
+    painter: GlassPainter(reflection: reflection),
+    child: SizedBox(
+      width: double.infinity,
+      child: Padding(padding: padding, child: child),
     ),
-    child: child,
   );
 
   Widget _desktopKeys(
@@ -899,74 +906,64 @@ class _RadioScreenState extends State<RadioScreen> {
     onTapDown: (_) => r.pttDown(),
     onTapUp: (_) => r.pttUp(),
     onTapCancel: r.pttUp,
-    child: AnimatedContainer(
-      duration: const Duration(milliseconds: 80),
-      width: double.infinity,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(Platform.isWindows ? 16 : 22),
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: r.transmitting
-              ? const [Color(0xFF8E2A2A), Color(0xFF5A1818)]
-              : Platform.isWindows
-              ? const [Color(0xFF62573A), Color(0xFF45402B), Color(0xFF2C2A20)]
-              : const [Color(0xFFB8C0BE), Color(0xFF737D7B)],
+    child: Platform.isWindows
+        ? BakedPaint(
+            bleed: 12,
+            painter: _PttPainter(transmitting: r.transmitting),
+            child: SizedBox.expand(child: _desktopPttLabel(r)),
+          )
+        : AnimatedContainer(
+            duration: const Duration(milliseconds: 80),
+            width: double.infinity,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(22),
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: r.transmitting
+                    ? const [Color(0xFF8E2A2A), Color(0xFF5A1818)]
+                    : const [Color(0xFFB8C0BE), Color(0xFF737D7B)],
+              ),
+              border: Border.all(color: const Color(0xFF202526), width: 3),
+            ),
+            child: _desktopPttLabel(r),
+          ),
+  );
+
+  Widget _desktopPttLabel(RadioController r) => Column(
+    mainAxisAlignment: MainAxisAlignment.center,
+    children: [
+      GlowText(
+        'PTT',
+        style: TextStyle(
+          fontSize: 34,
+          fontWeight: FontWeight.w900,
+          letterSpacing: 3,
+          color: Platform.isWindows ? CbMetal.cream : const Color(0xFFF0F2F1),
         ),
-        border: Border.all(
-          color: Platform.isWindows
-              ? const Color(0xFF24170F)
-              : const Color(0xFF202526),
-          width: 3,
-        ),
-        boxShadow: Platform.isWindows
-            ? const [
-                BoxShadow(
-                  color: Color(0xB8000000),
-                  offset: Offset(0, 4),
-                  blurRadius: 5,
-                ),
-                BoxShadow(
-                  color: Color(0x558A7250),
-                  offset: Offset(0, -1),
-                  blurRadius: 1,
-                ),
-              ]
+        glow: Platform.isWindows
+            ? const Shadow(color: Color(0x80FFB84D), blurRadius: 12)
             : null,
       ),
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          Text(
-            'PTT',
-            style: TextStyle(
-              fontSize: 34,
-              fontWeight: FontWeight.w900,
-              letterSpacing: 3,
-              color: Platform.isWindows
-                  ? const Color(0xFFFFE2B2)
-                  : const Color(0xFFF0F2F1),
-            ),
-          ),
-          const SizedBox(height: 6),
-          Text(
-            !r.mqtt.moderation.mayTransmit && !r.parrot
-                ? 'GESPERRT'
-                : r.digitalTransmitActive
-                ? 'DIGITALSENDUNG'
-                : r.gatewayEnabled
-                ? 'GATEWAY'
-                : 'GEDRÜCKT HALTEN',
-            style: const TextStyle(
-              fontSize: 9,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 0.7,
-              color: Color(0xFF353B3B),
-            ),
-          ),
-        ],
+      const SizedBox(height: 6),
+      Text(
+        !r.mqtt.moderation.mayTransmit && !r.parrot
+            ? 'GESPERRT'
+            : r.digitalTransmitActive
+            ? 'DIGITALSENDUNG'
+            : r.gatewayEnabled
+            ? 'GATEWAY'
+            : 'GEDRÜCKT HALTEN',
+        style: TextStyle(
+          fontSize: 9,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.7,
+          color: Platform.isWindows
+              ? const Color(0xFFC3C8CB)
+              : const Color(0xFF353B3B),
+        ),
       ),
-    ),
+    ],
   );
 
   Widget _header(RadioController r) => Row(
@@ -1235,14 +1232,14 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
               Icon(
                 Icons.circle,
                 size: 9,
-                color: online ? CbColors.online : const Color(0xFF6F6254),
+                color: online ? CbColors.online : const Color(0xFF6E767B),
               ),
               const SizedBox(width: 6),
               Text(
                 online ? 'ONLINE' : 'OFFLINE',
                 style: const TextStyle(
-                  color: Color(0xFFE9D9BD),
-                  fontSize: 9,
+                  color: CbMetal.text,
+                  fontSize: 10,
                   fontWeight: FontWeight.w700,
                   letterSpacing: 0.5,
                 ),
@@ -1295,7 +1292,7 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
               const Text(
                 'SPECTRUM · 1–80',
                 style: TextStyle(
-                  color: Color(0xFFFFDBA5),
+                  color: CbMetal.cream,
                   fontSize: 10,
                   fontWeight: FontWeight.w800,
                   letterSpacing: 0.8,
@@ -1306,32 +1303,41 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
         ),
         const SizedBox(height: 3),
         Expanded(
-          child: AnimatedBuilder(
-            animation: _pulse,
-            builder: (context, _) {
-              final levels = radio.mqtt.spectrumLevels;
-              final currentIndex = radio.channel - 1;
-              if (currentIndex >= 0 && currentIndex < levels.length) {
-                final localActivity = radio.transmitting || radio.audio.rxActive
-                    ? radio.sMeter
-                    : 0.0;
-                levels[currentIndex] = math.max(
-                  levels[currentIndex],
-                  localActivity,
-                );
-              }
-              final sdr = widget.sdr?.spectrum;
-              return CustomPaint(
-                painter: _SpectrumPainter(
-                  levels: levels,
-                  currentChannel: radio.channel,
-                  phase: _pulse.value,
-                  sdrBars: sdr?.bars,
-                  sdrBusy: sdr?.busy,
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              const BakedPaint(painter: _SpectrumGridPainter()),
+              RepaintBoundary(
+                child: AnimatedBuilder(
+                  animation: _pulse,
+                  builder: (context, _) {
+                    final levels = radio.mqtt.spectrumLevels;
+                    final currentIndex = radio.channel - 1;
+                    if (currentIndex >= 0 && currentIndex < levels.length) {
+                      final localActivity =
+                          radio.transmitting || radio.audio.rxActive
+                          ? radio.sMeter
+                          : 0.0;
+                      levels[currentIndex] = math.max(
+                        levels[currentIndex],
+                        localActivity,
+                      );
+                    }
+                    final sdr = widget.sdr?.spectrum;
+                    return CustomPaint(
+                      painter: _SpectrumPainter(
+                        levels: levels,
+                        currentChannel: radio.channel,
+                        phase: _pulse.value,
+                        sdrBars: sdr?.bars,
+                        sdrBusy: sdr?.busy,
+                      ),
+                      size: Size.infinite,
+                    );
+                  },
                 ),
-                size: Size.infinite,
-              );
-            },
+              ),
+            ],
           ),
         ),
       ],
@@ -1343,33 +1349,31 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
       decoration: BoxDecoration(
-        color: active ? color.withValues(alpha: 0.22) : const Color(0x22111111),
+        color: active ? color.withValues(alpha: 0.20) : Colors.transparent,
         borderRadius: BorderRadius.circular(4),
         border: Border.all(
-          color: active
-              ? color.withValues(alpha: 0.95)
-              : const Color(0x334A514B),
+          color: active ? color.withValues(alpha: 0.85) : Colors.transparent,
           width: active ? 1 : 0.7,
         ),
         boxShadow: active
             ? [
                 BoxShadow(
-                  color: color.withValues(alpha: 0.62),
+                  color: color.withValues(alpha: 0.40),
                   blurRadius: 9,
                   spreadRadius: 0.4,
                 ),
               ]
             : null,
       ),
-      child: Text(
+      child: GlowText(
         label,
         style: TextStyle(
-          color: active ? const Color(0xFFFFFFFF) : const Color(0xFF77756C),
+          color: active ? const Color(0xFFFFFFFF) : const Color(0xFF8C9499),
           fontSize: 10,
           fontWeight: FontWeight.w900,
           letterSpacing: 0.6,
-          shadows: active ? [Shadow(color: color, blurRadius: 7)] : const [],
         ),
+        glow: active ? Shadow(color: color, blurRadius: 7) : null,
       ),
     ),
   );
@@ -1378,6 +1382,78 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
 /// Farbe der SDR-Balken im Haupt-Spektrum
 const Color _sdrBarColor = Color(0xFF5CC8FF);
 
+/// Glas, Raster und Beschriftung des Spektrums. Getrennt von den Messwerten,
+/// damit nicht alles bei jedem Bild neu gezeichnet wird.
+class _SpectrumGridPainter extends CustomPainter {
+  const _SpectrumGridPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const GlassPainter(radius: 7).paint(canvas, size);
+    final plot = _spectrumPlot(size);
+    final grid = Paint()
+      ..color = const Color(0x40789AA3)
+      ..strokeWidth = 0.7;
+    for (var row = 0; row <= 4; row++) {
+      final y = plot.top + plot.height * row / 4;
+      canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), grid);
+      _drawLabel(
+        canvas,
+        '${-row * 30} dB',
+        Offset(plot.left - 5, y - 6),
+        alignRight: true,
+      );
+    }
+    for (var channel = 1; channel <= 80; channel += 10) {
+      final x = plot.left + (channel - 1) / 80 * plot.width;
+      canvas.drawLine(Offset(x, plot.top), Offset(x, plot.bottom), grid);
+      _drawLabel(canvas, '$channel', Offset(x - 4, plot.bottom + 4));
+    }
+    _drawLabel(canvas, '80', Offset(plot.right - 9, plot.bottom + 4));
+  }
+
+  void _drawLabel(
+    Canvas canvas,
+    String text,
+    Offset position, {
+    bool alignRight = false,
+  }) {
+    final painter = TextPainter(
+      text: TextSpan(
+        text: text,
+        style: const TextStyle(
+          fontFamily: 'Segoe UI',
+          color: Color(0xFFA9B5BA),
+          fontSize: 9,
+          fontWeight: FontWeight.w500,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    painter.paint(
+      canvas,
+      alignRight ? position.translate(-painter.width, 0) : position,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_SpectrumGridPainter oldDelegate) => false;
+}
+
+Rect _spectrumPlot(Size size) {
+  const left = 46.0;
+  const right = 12.0;
+  const top = 12.0;
+  const bottom = 21.0;
+  return Rect.fromLTRB(
+    left,
+    top,
+    math.max(left + 1, size.width - right),
+    math.max(top + 1, size.height - bottom),
+  );
+}
+
+/// Messwerte: je Kanal eine leuchtende Spitze in Hoehe des echten Pegels
 class _SpectrumPainter extends CustomPainter {
   const _SpectrumPainter({
     required this.levels,
@@ -1395,67 +1471,25 @@ class _SpectrumPainter extends CustomPainter {
   final List<double>? sdrBars;
   final List<bool>? sdrBusy;
 
+  /// Form einer Spitze: Abstand von der Kanalmitte (in Kanaelen) und Hoehe
+  static const List<(double, double)> _shape = [
+    (-1.1, 0),
+    (-0.75, 0.10),
+    (-0.5, 0.32),
+    (-0.25, 0.76),
+    (0, 1),
+    (0.25, 0.76),
+    (0.5, 0.32),
+    (0.75, 0.10),
+    (1.1, 0),
+  ];
+
   @override
   void paint(Canvas canvas, Size size) {
-    final bg = RRect.fromRectAndRadius(
-      Offset.zero & size,
-      const Radius.circular(7),
-    );
-    canvas.drawRRect(
-      bg,
-      Paint()
-        ..shader = const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFF101817), Color(0xFF07100F)],
-        ).createShader(Offset.zero & size),
-    );
-
-    const left = 25.0;
-    const right = 8.0;
-    const top = 7.0;
-    const bottom = 20.0;
-    final plot = Rect.fromLTRB(
-      left,
-      top,
-      math.max(left + 1, size.width - right),
-      math.max(top + 1, size.height - bottom),
-    );
-    final grid = Paint()
-      ..color = const Color(0x553A7660)
-      ..strokeWidth = 0.7;
-    for (var row = 0; row <= 4; row++) {
-      final y = plot.top + plot.height * row / 4;
-      canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), grid);
-      _drawLabel(
-        canvas,
-        '${-row * 30} dB',
-        Offset(1, y - 5),
-        8,
-        const Color(0xFF71837A),
-      );
-    }
-    for (var channel = 1; channel <= 80; channel += 10) {
-      final x = plot.left + (channel - 1) / 80 * plot.width;
-      canvas.drawLine(Offset(x, plot.top), Offset(x, plot.bottom), grid);
-      _drawLabel(
-        canvas,
-        '$channel',
-        Offset(x - 4, plot.bottom + 4),
-        8,
-        const Color(0xFFB9C6B8),
-      );
-    }
-    _drawLabel(
-      canvas,
-      '80',
-      Offset(plot.right - 9, plot.bottom + 4),
-      8,
-      const Color(0xFFB9C6B8),
-    );
-
+    final plot = _spectrumPlot(size);
     final channelWidth = plot.width / 80;
-    // SDR-Balken hinter den bisherigen Balken
+
+    // SDR-Balken hinter den Spitzen
     final sdr = sdrBars;
     if (sdr != null) {
       for (var i = 0; i < 80 && i < sdr.length; i++) {
@@ -1470,37 +1504,55 @@ class _SpectrumPainter extends CustomPainter {
             math.max(1.0, channelWidth - 1.2),
             barHeight,
           ),
-          Paint()..color = _sdrBarColor.withValues(alpha: busy ? 0.55 : 0.32),
+          Paint()..color = _sdrBarColor.withValues(alpha: busy ? 0.50 : 0.26),
         );
       }
     }
-    for (var i = 0; i < 80; i++) {
-      var level = i < levels.length
-          ? levels[i].clamp(0.0, 1.0).toDouble()
-          : 0.0;
+
+    // Hoehen der Kurve: Grundlinie, darauf die Spitzen aktiver Kanaele.
+    // Benachbarte Spitzen: der hoehere Wert zaehlt.
+    final heights = <double, double>{0: 0, 80: 0};
+    for (var i = 0; i < 80 && i < levels.length; i++) {
+      var level = levels[i].clamp(0.0, 1.0).toDouble();
       if (level > 0.02) {
         level = (level * (0.94 + 0.06 * math.sin(phase * math.pi * 2 + i)))
             .clamp(0.0, 1.0)
             .toDouble();
       }
       if (level <= 0.01) continue;
-      final barHeight = plot.height * level;
-      final bar = Rect.fromLTWH(
-        plot.left + i * channelWidth + 0.6,
-        plot.bottom - barHeight,
-        math.max(1.0, channelWidth - 1.2),
-        barHeight,
+      for (final (offset, height) in _shape) {
+        final x = (i + 0.5 + offset).clamp(0.0, 80.0).toDouble();
+        heights[x] = math.max(heights[x] ?? 0, height * level);
+      }
+    }
+    final xs = heights.keys.toList()..sort();
+    final line = Path();
+    for (var i = 0; i < xs.length; i++) {
+      final x = plot.left + xs[i] * channelWidth;
+      final y = plot.bottom - plot.height * heights[xs[i]]!;
+      i == 0 ? line.moveTo(x, y) : line.lineTo(x, y);
+    }
+    if (xs.length > 2) {
+      final area = Path.from(line)
+        ..lineTo(plot.right, plot.bottom)
+        ..lineTo(plot.left, plot.bottom)
+        ..close();
+      canvas.drawPath(area, Paint()..shader = _levelShader(plot, 0.42, 0.10));
+    }
+    // Leuchten ohne Weichzeichner: breite, fast durchsichtige Linien
+    for (final (width, alpha) in const [(6.0, 0.10), (3.2, 0.22), (1.4, 1.0)]) {
+      canvas.drawPath(
+        line,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = width
+          ..strokeJoin = StrokeJoin.round
+          ..shader = _levelShader(plot, alpha, alpha),
       );
-      final color = level > 0.82
-          ? const Color(0xFFFF5849)
-          : level > 0.55
-          ? const Color(0xFFFFC34D)
-          : const Color(0xFF56D27C);
-      canvas.drawRect(bar, Paint()..color = color.withValues(alpha: 0.9));
     }
 
-    // Oberkante der SDR-Balken bleibt sichtbar, auch wenn ein anderer
-    // Balken darueber liegt
+    // Oberkante der SDR-Balken bleibt sichtbar, auch wenn eine Spitze
+    // darueber liegt
     if (sdr != null) {
       for (var i = 0; i < 80 && i < sdr.length; i++) {
         final level = sdr[i].clamp(0.0, 1.0).toDouble();
@@ -1523,39 +1575,26 @@ class _SpectrumPainter extends CustomPainter {
         Offset(x, plot.top),
         Offset(x, plot.bottom),
         Paint()
-          ..color = const Color(0x99FFE19A)
-          ..strokeWidth = 1,
+          ..color = const Color(0xB3DCE8EC)
+          ..strokeWidth = 1.2,
       );
     }
-    canvas.drawRRect(
-      bg,
-      Paint()
-        ..color = const Color(0xFF17231E)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 1,
-    );
   }
 
-  void _drawLabel(
-    Canvas canvas,
-    String text,
-    Offset position,
-    double size,
-    Color color,
-  ) {
-    final painter = TextPainter(
-      text: TextSpan(
-        text: text,
-        style: TextStyle(
-          color: color,
-          fontSize: size,
-          fontWeight: FontWeight.w600,
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    painter.paint(canvas, position);
-  }
+  /// Wie bisher: gruen, ab 55 % gelb, ab 82 % rot
+  Shader _levelShader(Rect plot, double topAlpha, double bottomAlpha) =>
+      LinearGradient(
+        begin: Alignment.bottomCenter,
+        end: Alignment.topCenter,
+        stops: const [0, 0.50, 0.62, 0.80, 0.88],
+        colors: [
+          CbMetal.green.withValues(alpha: bottomAlpha),
+          CbMetal.green.withValues(alpha: topAlpha),
+          const Color(0xFFFFC34D).withValues(alpha: topAlpha),
+          const Color(0xFFFFC34D).withValues(alpha: topAlpha),
+          const Color(0xFFFF5849).withValues(alpha: topAlpha),
+        ],
+      ).createShader(plot);
 
   @override
   bool shouldRepaint(_SpectrumPainter oldDelegate) =>
@@ -1566,32 +1605,128 @@ class _SpectrumPainter extends CustomPainter {
       !listEquals(oldDelegate.sdrBusy, sdrBusy);
 }
 
-class _WoodGrainPainter extends CustomPainter {
-  const _WoodGrainPainter();
+/// Metallrahmen der PTT-Taste mit Griffrillen oben und unten
+class _PttPainter extends CustomPainter {
+  const _PttPainter({required this.transmitting});
+
+  final bool transmitting;
 
   @override
   void paint(Canvas canvas, Size size) {
-    for (var line = 0; line < 44; line++) {
-      final baseY = size.height * line / 43;
-      final path = Path()..moveTo(0, baseY);
-      for (var x = 36.0; x <= size.width + 36; x += 36) {
-        final wave = math.sin(x / 94 + line * 0.63) * 2.4;
-        path.lineTo(x, baseY + wave);
+    final rect = Offset.zero & size;
+    final outer = RRect.fromRectAndRadius(rect, const Radius.circular(16));
+    canvas.drawRRect(
+      outer.shift(const Offset(0, 3)),
+      Paint()
+        ..color = const Color(0x99000000)
+        ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+    );
+    canvas.drawRRect(outer, Paint()..color = CbMetal.edgeDark);
+    canvas.drawRRect(
+      outer.deflate(1.5),
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFB0B6BA), Color(0xFF5B6166), Color(0xFF8A9095)],
+        ).createShader(rect),
+    );
+    canvas.drawRRect(outer.deflate(6), Paint()..color = CbMetal.edgeDark);
+    final key = outer.deflate(8.5);
+    canvas.drawRRect(
+      key,
+      Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: transmitting
+              ? const [Color(0xFF9A2E2C), Color(0xFF6A1C1C), Color(0xFF4A1313)]
+              : const [Color(0xFF4A4E52), Color(0xFF383C3F), Color(0xFF2B2E31)],
+        ).createShader(rect),
+    );
+    canvas.drawRRect(
+      key.deflate(0.6),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.1
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0x80FFFFFF), Color(0x14FFFFFF)],
+        ).createShader(rect),
+    );
+    final left = key.left + 13;
+    final right = key.right - 13;
+    final block = size.height * 0.24;
+    for (final from in [key.top + 18, key.bottom - 18 - block]) {
+      for (var y = from; y <= from + block; y += 10) {
+        canvas.drawLine(
+          Offset(left, y),
+          Offset(right, y),
+          Paint()
+            ..color = const Color(0x8C000000)
+            ..strokeWidth = 2.2
+            ..strokeCap = StrokeCap.round,
+        );
+        canvas.drawLine(
+          Offset(left, y + 2),
+          Offset(right, y + 2),
+          Paint()
+            ..color = const Color(0x30FFFFFF)
+            ..strokeWidth = 1,
+        );
       }
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = line % 4 == 0
-              ? const Color(0x30723A1E)
-              : const Color(0x1DFFD096)
-          ..strokeWidth = line % 4 == 0 ? 1.5 : 0.8
-          ..style = PaintingStyle.stroke,
-      );
     }
   }
 
   @override
-  bool shouldRepaint(_WoodGrainPainter oldDelegate) => false;
+  bool shouldRepaint(_PttPainter oldDelegate) =>
+      oldDelegate.transmitting != transmitting;
+}
+
+/// Lautsprecherschlitze: acht Reihen, zwei Spalten, mit Lochgitter
+class _SpeakerPainter extends CustomPainter {
+  const _SpeakerPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const rows = 8;
+    const gap = 10.0;
+    final width = (size.width - gap) / 2;
+    final step = size.height / rows;
+    final height = math.min(13.0, step * 0.55);
+    for (var row = 0; row < rows; row++) {
+      for (var column = 0; column < 2; column++) {
+        final slot = RRect.fromRectAndRadius(
+          Rect.fromLTWH(
+            column * (width + gap),
+            row * step + (step - height) / 2,
+            width,
+            height,
+          ),
+          Radius.circular(height / 2),
+        );
+        canvas.drawRRect(
+          slot.shift(const Offset(0, 1.3)),
+          Paint()..color = const Color(0x59FFFFFF),
+        );
+        canvas.drawRRect(slot, Paint()..color = const Color(0xFF101214));
+        canvas.save();
+        canvas.clipRRect(slot.deflate(1.5));
+        final hole = Paint()..color = const Color(0xFF33383B);
+        for (var y = slot.top + 3, odd = false; y < slot.bottom; y += 3) {
+          for (var x = slot.left + (odd ? 4.5 : 3); x < slot.right; x += 3) {
+            canvas.drawCircle(Offset(x, y), 0.75, hole);
+          }
+          odd = !odd;
+        }
+        canvas.restore();
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(_SpeakerPainter oldDelegate) => false;
 }
 
 /// Ziehleiste oben am Fenster: Windows verschiebt das Fenster selbst, genau

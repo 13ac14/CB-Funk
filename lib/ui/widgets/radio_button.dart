@@ -28,20 +28,20 @@ class RadioKey extends StatelessWidget {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(raisedStyle ? 8 : 12),
         onTap: onTap,
         child: Ink(
           height: height,
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(raisedStyle ? 8 : 12),
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
               colors: raisedStyle
                   ? const [
-                      Color(0xFF806747),
-                      Color(0xFF58432D),
-                      Color(0xFF302319),
+                      Color(0xFF474B4F),
+                      Color(0xFF34383B),
+                      Color(0xFF25282A),
                     ]
                   : warmStyle
                   ? const [Color(0xFF8A4B2C), Color(0xFF492315)]
@@ -52,27 +52,29 @@ class RadioKey extends StatelessWidget {
                   ? (warmStyle
                         ? const Color(0xFFFFD17F)
                         : raisedStyle
-                        ? const Color(0xFFFFD17F)
+                        ? CbMetal.goldBright
                         : CbColors.displayBlue)
                   : (warmStyle
                         ? const Color(0xFFB87945)
                         : raisedStyle
-                        ? const Color(0xFFB28A5F)
+                        ? CbMetal.gold
                         : Colors.black54),
               width: 1.4,
             ),
             boxShadow: raisedStyle
-                ? const [
-                    BoxShadow(
-                      color: Color(0x99000000),
-                      offset: Offset(0, 2),
-                      blurRadius: 2,
-                    ),
-                    BoxShadow(
-                      color: Color(0x558E6741),
-                      offset: Offset(0, -1),
+                ? [
+                    const BoxShadow(
+                      color: Color(0xCC0E1011),
+                      spreadRadius: 1.6,
+                      offset: Offset(0, 1),
                       blurRadius: 1,
                     ),
+                    if (active)
+                      const BoxShadow(
+                        color: Color(0x8CFFC766),
+                        blurRadius: 9,
+                        spreadRadius: 0.5,
+                      ),
                   ]
                 : null,
           ),
@@ -95,12 +97,12 @@ class RadioKey extends StatelessWidget {
                           ? (warmStyle
                                 ? const Color(0xFFFFDC9A)
                                 : raisedStyle
-                                ? const Color(0xFFFFE3AE)
+                                ? CbMetal.goldBright
                                 : CbColors.displayBlue)
                           : (warmStyle
                                 ? const Color(0xFFFFE1B4)
                                 : raisedStyle
-                                ? const Color(0xFFF0DFC6)
+                                ? CbMetal.cream
                                 : CbColors.text)),
                 ),
               ),

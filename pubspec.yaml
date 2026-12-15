@@ -1,7 +1,7 @@
 name: cb_funk
 description: CB-Funk - CB-Funkgeraet als App (MQTT-VoIP)
 publish_to: "none"
-version: 1.4.39+71
+version: 1.4.40+72
 
 environment:
   sdk: ">=3.11.0 <4.0.0"

@@ -5,6 +5,7 @@ import '../../data/cb_channels.dart';
 import '../../models/enums.dart';
 import '../../state/radio_controller.dart';
 import '../theme.dart';
+import 'baked_paint.dart';
 
 /// Hauptdisplay: Kanal, Frequenz, Modulation (antippbar), S-Meter.
 class LcdDisplay extends StatelessWidget {
@@ -21,20 +22,27 @@ class LcdDisplay extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final on = radio.power;
-    final blue = on ? CbColors.displayBlue : CbColors.displayDim;
+    final blue = compact
+        ? (on ? CbMetal.ice : CbMetal.iceDim)
+        : (on ? CbColors.displayBlue : CbColors.displayDim);
+    final glow = compact && on
+        ? const Shadow(color: Color(0x8C63C8E6), blurRadius: 14)
+        : null;
 
-    return Container(
+    final content = Container(
       padding: EdgeInsets.fromLTRB(
-        compact ? 12 : 16,
-        compact ? 7 : 12,
-        compact ? 12 : 16,
-        compact ? 7 : 12,
+        compact ? 20 : 16,
+        compact ? 12 : 12,
+        compact ? 20 : 16,
+        compact ? 10 : 12,
       ),
-      decoration: BoxDecoration(
-        color: CbColors.displayBg,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: Colors.black, width: 4),
-      ),
+      decoration: compact
+          ? null
+          : BoxDecoration(
+              color: CbColors.displayBg,
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Colors.black, width: 4),
+            ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -67,7 +75,7 @@ class LcdDisplay extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              Text(
+              GlowText(
                 on ? radio.channel.toString().padLeft(2, '0') : '--',
                 style: TextStyle(
                   fontSize: compact ? 84 : 78,
@@ -75,6 +83,7 @@ class LcdDisplay extends StatelessWidget {
                   color: blue,
                   height: 1,
                 ),
+                glow: glow,
               ),
               SizedBox(width: compact ? 10 : 16),
               Expanded(
@@ -83,17 +92,18 @@ class LcdDisplay extends StatelessWidget {
                   children: [
                     GestureDetector(
                       onTap: radio.cycleModulation,
-                      child: Text(
+                      child: GlowText(
                         radio.modulation.label,
                         style: TextStyle(
                           fontSize: compact ? 32 : 30,
                           fontWeight: FontWeight.w700,
                           color: blue,
                         ),
+                        glow: glow,
                       ),
                     ),
                     SizedBox(height: compact ? 1 : 4),
-                    Text(
+                    GlowText(
                       on
                           ? CbChannels.frequencyLabel(radio.channel)
                           : '--.--- MHz',
@@ -109,6 +119,7 @@ class LcdDisplay extends StatelessWidget {
                         height: compact ? 1 : null,
                         color: blue,
                       ),
+                      glow: glow,
                     ),
                   ],
                 ),
@@ -121,7 +132,7 @@ class LcdDisplay extends StatelessWidget {
             builder: (context, level, _) => SMeter(
               level: on ? level : 0,
               compact: compact,
-              color: compact ? CbColors.displayBlue : CbColors.meterRed,
+              color: compact ? CbMetal.ice : CbColors.meterRed,
             ),
           ),
           if (defaultTargetPlatform == TargetPlatform.windows) ...[
@@ -144,6 +155,11 @@ class LcdDisplay extends StatelessWidget {
           ],
         ],
       ),
+    );
+    if (!compact) return content;
+    return BakedPaint(
+      painter: const GlassPainter(radius: 12, innerLine: true),
+      child: content,
     );
   }
 
@@ -193,7 +209,7 @@ class SMeter extends StatelessWidget {
             Text(
               'S',
               style: TextStyle(
-                color: CbColors.displayBlue,
+                color: compact ? CbMetal.iceLabel : CbColors.displayBlue,
                 fontSize: compact ? 9 : 12,
               ),
             ),
@@ -202,16 +218,32 @@ class SMeter extends StatelessWidget {
               child: SizedBox(
                 height: compact ? 17 : 22,
                 child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+                  crossAxisAlignment: compact
+                      ? CrossAxisAlignment.center
+                      : CrossAxisAlignment.end,
                   children: [
                     for (var i = 0; i < segments; i++)
                       Expanded(
                         child: Container(
                           margin: const EdgeInsets.symmetric(horizontal: 1.5),
-                          height: 8 + i * 1.1,
+                          height: compact ? 12 : 8 + i * 1.1,
                           decoration: BoxDecoration(
-                            color: i < lit ? color : CbColors.displayDim,
-                            borderRadius: BorderRadius.circular(2),
+                            color: i < lit
+                                ? color
+                                : compact
+                                ? CbMetal.iceDim
+                                : CbColors.displayDim,
+                            borderRadius: BorderRadius.circular(
+                              compact ? 1 : 2,
+                            ),
+                            boxShadow: compact && i < lit
+                                ? const [
+                                    BoxShadow(
+                                      color: Color(0x6663C8E6),
+                                      blurRadius: 7,
+                                    ),
+                                  ]
+                                : null,
                           ),
                         ),
                       ),
@@ -231,8 +263,8 @@ class SMeter extends StatelessWidget {
                 Text(
                   l,
                   style: TextStyle(
-                    color: CbColors.displayBlue,
-                    fontSize: compact ? 8 : 11,
+                    color: compact ? CbMetal.iceLabel : CbColors.displayBlue,
+                    fontSize: compact ? 9 : 11,
                   ),
                 ),
             ],

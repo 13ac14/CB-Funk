@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import '../theme.dart';
+import 'baked_paint.dart';
 
 /// Drehregler in Silber mit rotem Markierungsstrich.
 /// Bedienung per Touch/Maus: Kreisen um die Mitte.
@@ -50,9 +51,9 @@ class Knob extends StatelessWidget {
             child: SizedBox(
               width: size,
               height: size,
-              child: CustomPaint(
-                painter: _KnobPainter(value, warmStyle, chromeStyle),
-              ),
+              child: chromeStyle && !warmStyle
+                  ? BakedPaint(painter: _MetalKnobPainter(value))
+                  : CustomPaint(painter: _KnobPainter(value, warmStyle)),
             ),
           ),
         ),
@@ -64,7 +65,11 @@ class Knob extends StatelessWidget {
             fontWeight: FontWeight.w700,
             letterSpacing: 0.8,
             color: enabled
-                ? (warmStyle ? const Color(0xFFFFD89B) : CbColors.text)
+                ? (warmStyle
+                      ? const Color(0xFFFFD89B)
+                      : chromeStyle
+                      ? CbMetal.text
+                      : CbColors.text)
                 : CbColors.textDim,
           ),
         ),
@@ -74,10 +79,9 @@ class Knob extends StatelessWidget {
 }
 
 class _KnobPainter extends CustomPainter {
-  _KnobPainter(this.value, this.warmStyle, this.chromeStyle);
+  _KnobPainter(this.value, this.warmStyle);
   final double value;
   final bool warmStyle;
-  final bool chromeStyle;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -85,11 +89,7 @@ class _KnobPainter extends CustomPainter {
     final r = size.width / 2;
 
     final tick = Paint()
-      ..color = warmStyle
-          ? const Color(0xFFC89A61)
-          : chromeStyle
-          ? const Color(0xFFDFE5E9)
-          : CbColors.textDim
+      ..color = warmStyle ? const Color(0xFFC89A61) : CbColors.textDim
       ..strokeWidth = 1.2;
     for (var i = 0; i <= 10; i++) {
       final a = Knob._minAngle + (Knob._maxAngle - Knob._minAngle) * i / 10;
@@ -104,17 +104,6 @@ class _KnobPainter extends CustomPainter {
       kr,
       Paint()..color = Colors.black54,
     );
-    if (chromeStyle && !warmStyle) {
-      canvas.drawCircle(c, kr + 2, Paint()..color = const Color(0xFF1B2227));
-      canvas.drawCircle(
-        c,
-        kr + 1,
-        Paint()
-          ..color = const Color(0xFF465159)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.2,
-      );
-    }
     canvas.drawCircle(
       c,
       kr,
@@ -127,14 +116,6 @@ class _KnobPainter extends CustomPainter {
                   Color(0xFFFFD278),
                   Color(0xFF76502B),
                   Color(0xFFFFE8B0),
-                ]
-              : chromeStyle
-              ? const [
-                  Color(0xFFFFFFFF),
-                  Color(0xFF6B737A),
-                  Color(0xFFF8FBFD),
-                  Color(0xFF7E878E),
-                  Color(0xFFFFFFFF),
                 ]
               : const [
                   CbColors.silverLight,
@@ -152,107 +133,148 @@ class _KnobPainter extends CustomPainter {
         ..shader = RadialGradient(
           colors: warmStyle
               ? const [Color(0xFFCEA86E), Color(0xFF805A31)]
-              : chromeStyle
-              ? const [
-                  Color(0xFFF0F3F5),
-                  Color(0xFFB6C0C6),
-                  Color(0xFF59646B),
-                ]
               : const [Color(0xFFF4F6F8), Color(0xFFA7AEB5)],
-          stops: chromeStyle && !warmStyle ? const [0, 0.58, 1] : null,
         ).createShader(Rect.fromCircle(center: c, radius: kr)),
     );
 
-    if (chromeStyle && !warmStyle) {
-      final faceRadius = kr * 0.82;
-      final faceRect = Rect.fromCircle(center: c, radius: faceRadius);
-      canvas.save();
-      canvas.clipPath(Path()..addOval(faceRect));
-      final glint = Rect.fromCenter(
-        center: c + Offset(-faceRadius * 0.12, -faceRadius * 0.46),
-        width: faceRadius * 1.15,
-        height: faceRadius * 0.2,
-      );
-      canvas.drawOval(
-        glint,
-        Paint()
-          ..shader = const LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            colors: [Color(0x66FFFFFF), Color(0x00FFFFFF)],
-          ).createShader(glint),
-      );
-      canvas.restore();
-      canvas.drawCircle(
-        c,
-        kr,
-        Paint()
-          ..color = const Color(0xFFE8EDF0)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.4,
-      );
-      canvas.drawCircle(
-        c,
-        faceRadius,
-        Paint()
-          ..color = const Color(0xFF626B72)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1,
-      );
-    }
-
     final a = Knob._minAngle + (Knob._maxAngle - Knob._minAngle) * value;
     final dir = Offset(math.sin(a), -math.cos(a));
-    final markStart = c + dir * (kr * 0.25);
-    final markEnd = c + dir * (kr * 0.92);
-    if (chromeStyle && !warmStyle) {
-      canvas.drawCircle(
-        c,
-        kr * 0.82,
-        Paint()
-          ..color = const Color(0xFF687178)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.3,
-      );
-      canvas.drawLine(
-        markStart + const Offset(0, 1.2),
-        markEnd + const Offset(0, 1.2),
-        Paint()
-          ..color = const Color(0xAA000000)
-          ..strokeWidth = 7
-          ..strokeCap = StrokeCap.round,
-      );
-      canvas.drawLine(
-        markStart,
-        markEnd,
-        Paint()
-          ..color = const Color(0xFFD62027)
-          ..strokeWidth = 4.8
-          ..strokeCap = StrokeCap.round,
-      );
-      canvas.drawLine(
-        markStart,
-        markEnd,
-        Paint()
-          ..color = const Color(0xFFFFA3A5)
-          ..strokeWidth = 1.1
-          ..strokeCap = StrokeCap.round,
-      );
-    } else {
-      canvas.drawLine(
-        markStart,
-        markEnd,
-        Paint()
-          ..color = warmStyle ? const Color(0xFF452718) : CbColors.knobMark
-          ..strokeWidth = 3
-          ..strokeCap = StrokeCap.round,
-      );
-    }
+    canvas.drawLine(
+      c + dir * (kr * 0.25),
+      c + dir * (kr * 0.92),
+      Paint()
+        ..color = warmStyle ? const Color(0xFF452718) : CbColors.knobMark
+        ..strokeWidth = 3
+        ..strokeCap = StrokeCap.round,
+    );
   }
 
   @override
   bool shouldRepaint(_KnobPainter old) =>
-      old.value != value ||
-      old.warmStyle != warmStyle ||
-      old.chromeStyle != chromeStyle;
+      old.value != value || old.warmStyle != warmStyle;
+}
+
+/// Gedrehtes Aluminium mit feinem Skalenkranz (Hauptfenster unter Windows)
+class _MetalKnobPainter extends CustomPainter {
+  const _MetalKnobPainter(this.value);
+  final double value;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = size.center(Offset.zero);
+    final r = size.width / 2;
+    final kr = r * 0.74;
+
+    // Skala: jeder dritte Strich ist laenger
+    const ticks = 30;
+    for (var i = 0; i <= ticks; i++) {
+      final a = Knob._minAngle + (Knob._maxAngle - Knob._minAngle) * i / ticks;
+      final dir = Offset(math.sin(a), -math.cos(a));
+      final major = i % 3 == 0;
+      canvas.drawLine(
+        c + dir * (r * (major ? 0.87 : 0.90)),
+        c + dir * (r * 0.99),
+        Paint()
+          ..color = major ? const Color(0xFFBEC5CA) : const Color(0xFF737A80)
+          ..strokeWidth = major ? 1.4 : 0.9,
+      );
+    }
+
+    // Schlagschatten und dunkle Fuge zum Gehaeuse
+    canvas.drawCircle(
+      c + Offset(0, r * 0.09),
+      kr * 1.02,
+      Paint()
+        ..color = const Color(0xB0000000)
+        ..maskFilter = MaskFilter.blur(BlurStyle.normal, r * 0.08),
+    );
+    canvas.drawCircle(c, kr + 1.6, Paint()..color = const Color(0xFF15181A));
+
+    // Flanke: oben Licht, unten Schatten
+    final side = Rect.fromCircle(center: c, radius: kr);
+    canvas.drawCircle(
+      c,
+      kr,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFF6F8F9), Color(0xFF9AA1A6), Color(0xFF4B5156)],
+          stops: [0, 0.5, 1],
+        ).createShader(side),
+    );
+
+    // Plan gedrehte Flaeche: Lichtkegel laufen ueber die Rillen
+    final faceRadius = kr * 0.86;
+    final face = Rect.fromCircle(center: c, radius: faceRadius);
+    canvas.drawCircle(
+      c,
+      faceRadius + 0.8,
+      Paint()..color = const Color(0xFF5C6368),
+    );
+    canvas.drawCircle(
+      c,
+      faceRadius,
+      Paint()
+        ..shader = const SweepGradient(
+          transform: GradientRotation(-0.55),
+          colors: [
+            Color(0xFFE9ECEE),
+            Color(0xFFA4ABB0),
+            Color(0xFF858D93),
+            Color(0xFFB4BABF),
+            Color(0xFFF4F6F7),
+            Color(0xFFA9B0B5),
+            Color(0xFF81898F),
+            Color(0xFFAEB5BA),
+            Color(0xFFE9ECEE),
+          ],
+        ).createShader(face),
+    );
+    final groove = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.5
+      ..color = const Color(0x1F000000);
+    for (var g = faceRadius * 0.12; g < faceRadius; g += 2.2) {
+      canvas.drawCircle(c, g, groove);
+    }
+    canvas.drawCircle(
+      c,
+      faceRadius - 0.5,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1
+        ..shader = const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xCCFFFFFF), Color(0x33000000)],
+        ).createShader(face),
+    );
+
+    // Roter Markierungsstrich, eingelassen
+    final a = Knob._minAngle + (Knob._maxAngle - Knob._minAngle) * value;
+    final dir = Offset(math.sin(a), -math.cos(a));
+    final start = c + dir * (kr * 0.36);
+    final end = c + dir * (kr * 0.93);
+    final width = (r * 0.055).clamp(2.2, 3.6).toDouble();
+    canvas.drawLine(
+      start,
+      end,
+      Paint()
+        ..color = const Color(0x99303030)
+        ..strokeWidth = width + 1.6
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.drawLine(
+      start,
+      end,
+      Paint()
+        ..color = const Color(0xFFD2232A)
+        ..strokeWidth = width
+        ..strokeCap = StrokeCap.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_MetalKnobPainter old) => old.value != value;
 }

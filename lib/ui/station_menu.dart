@@ -38,7 +38,7 @@ class StationTile extends StatelessWidget {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
-              color: ignored ? CbColors.textDim : const Color(0xFFE8D2B2),
+              color: ignored ? CbColors.textDim : CbMetal.text,
               fontSize: 10,
               fontWeight: FontWeight.w600,
             ),
