@@ -10,6 +10,7 @@ import '../models/enums.dart';
 import '../models/key_action.dart';
 import '../services/zello/zello_service.dart';
 import '../state/radio_controller.dart';
+import 'admin_panel.dart';
 import 'theme.dart';
 
 const _amber = Color(0xFFFFB300);
@@ -823,6 +824,14 @@ class _SettingsDialogState extends State<_SettingsDialog> {
           builder: (context, _) =>
               _sectionTile(_SettingsSection.zello, _zelloSummary(r.zello)),
         ),
+      if (Platform.isWindows)
+        ListenableBuilder(
+          listenable: r.mqtt.moderation,
+          builder: (context, _) => _sectionTile(
+            _SettingsSection.admin,
+            r.mqtt.moderation.isAdmin ? 'Freigeschaltet' : 'Nur für Admins',
+          ),
+        ),
       if (r.isAndroid)
         _sectionTile(
           _SettingsSection.system,
@@ -1088,6 +1097,10 @@ class _SettingsDialogState extends State<_SettingsDialog> {
               builder: (context, _) => _zelloContent(r),
             ),
         ];
+
+      // ---- Admin-Bereich (Windows) ----
+      case _SettingsSection.admin:
+        return [AdminPanel(moderation: r.mqtt.moderation)];
 
       // ---- System (nur Android) ----
       case _SettingsSection.system:
@@ -1380,6 +1393,7 @@ enum _SettingsSection {
   gateway('Gateway – echtes CB-Funkgerät', Icons.settings_input_antenna),
   keys('Sendetaste, Mikrofon & Gerätetasten', Icons.keyboard_alt_outlined),
   zello('Zello', Icons.record_voice_over_outlined),
+  admin('Admin-Bereich', Icons.admin_panel_settings_outlined),
   system('System', Icons.battery_saver_outlined);
 
   const _SettingsSection(this.title, this.icon);

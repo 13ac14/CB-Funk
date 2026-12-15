@@ -12,6 +12,7 @@ import '../state/radio_controller.dart';
 import 'settings_screen.dart';
 import 'live_map_screen.dart';
 import 'digital_radio_overlay.dart';
+import 'station_menu.dart';
 import 'theme.dart';
 import 'widgets/knob.dart';
 import 'widgets/lcd_display.dart';
@@ -389,7 +390,8 @@ class _RadioScreenState extends State<RadioScreen> {
 
   Widget _onlineStations(RadioController r) {
     final online = r.mqtt.state == LinkState.online;
-    final stations = r.mqtt.stationCallSigns(r.callSign);
+    final moderation = r.mqtt.moderation;
+    final stations = r.mqtt.stationEntries(r.callSign);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
       decoration: BoxDecoration(
@@ -432,38 +434,23 @@ class _RadioScreenState extends State<RadioScreen> {
           ),
           const SizedBox(height: 5),
           Expanded(
-            child: !online
-                ? const Center(
+            child: !online || moderation.banned
+                ? Center(
                     child: Text(
-                      'Offline',
-                      style: TextStyle(color: CbColors.textDim, fontSize: 10),
+                      online ? 'Gesperrt' : 'Offline',
+                      style: const TextStyle(
+                        color: CbColors.textDim,
+                        fontSize: 10,
+                      ),
                     ),
                   )
                 : ListView.separated(
                     padding: EdgeInsets.zero,
                     itemCount: stations.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 4),
-                    itemBuilder: (context, index) => Row(
-                      children: [
-                        const Icon(
-                          Icons.circle,
-                          size: 6,
-                          color: CbColors.online,
-                        ),
-                        const SizedBox(width: 5),
-                        Expanded(
-                          child: Text(
-                            stations[index],
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0xFFE8D2B2),
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
+                    itemBuilder: (context, index) => StationTile(
+                      station: stations[index],
+                      moderation: moderation,
                     ),
                   ),
           ),
@@ -963,7 +950,9 @@ class _RadioScreenState extends State<RadioScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            r.digitalTransmitActive
+            !r.mqtt.moderation.mayTransmit && !r.parrot
+                ? 'GESPERRT'
+                : r.digitalTransmitActive
                 ? 'DIGITALSENDUNG'
                 : r.gatewayEnabled
                 ? 'GATEWAY'

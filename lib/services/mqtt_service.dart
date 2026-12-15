@@ -13,14 +13,44 @@ import '../config/app_config.dart';
 import 'location_privacy.dart';
 import 'app_logger.dart';
 import 'map_station_registry.dart';
+import 'moderation/moderation_service.dart';
 
 enum LinkState { offline, connecting, online }
+
+/// Eintrag der Stationsliste mit Kennung (fuer das Klickmenue)
+class StationEntry {
+  const StationEntry({
+    required this.sid,
+    required this.label,
+    this.own = false,
+  });
+  final int sid;
+  final String label;
+  final bool own;
+}
 
 /// MQTT-Anbindung mit fest hinterlegtem Broker (siehe AppConfig).
 /// Topics pro Kanal:
 ///   cbfunk/ch/<n>/audio  -> Audio-Pakete (QoS 0, siehe AudioPacket)
 ///   cbfunk/ch/<n>/ctl    -> JSON: PTT-Status und Heartbeat (QoS 1)
+///   cbfunk/mod/list      -> unterschriebene Sperrliste (gespeichert)
 class MqttService extends ChangeNotifier {
+  MqttService({ModerationService? moderation, String? moderationTopic})
+    : moderation = moderation ?? ModerationService(),
+      moderationTopic = moderationTopic ?? '${AppConfig.topicPrefix}/mod/list' {
+    this.moderation
+      ..setOwn(call: '', sid: senderId)
+      ..publisher = _publishModeration
+      ..addListener(_onModerationChanged);
+  }
+
+  /// Sperrliste der Admins und lokal ignorierte Stationen. Gesperrte werden
+  /// hier zentral ausgefiltert (Sprache, SSTV, Packet, Zello-Bruecke).
+  final ModerationService moderation;
+  final String moderationTopic;
+  bool _blocked = false;
+  late final ModerationGate _modGate = ModerationGate(moderation.publicKey);
+
   MqttServerClient? _client;
   LinkState state = LinkState.offline;
   int? _joined;
@@ -65,6 +95,7 @@ class MqttService extends ChangeNotifier {
   set localCallSign(String value) {
     if (value == _localCallSign) return;
     _localCallSign = value;
+    moderation.setOwn(call: value, sid: senderId);
     _sendPresenceToIsolate();
   }
 
@@ -73,7 +104,103 @@ class MqttService extends ChangeNotifier {
     _networkSendPort?.send({
       'cmd': 'presence',
       'callsign': _localCallSign.trim().toUpperCase(),
+      'uid': moderation.uid,
     });
+    _networkSendPort?.send({'cmd': 'blocked', 'on': _blocked});
+  }
+
+  // ---- Moderation ----
+  bool _publishModeration(Uint8List message) {
+    if (state != LinkState.online) return false;
+    if (_useNetworkIsolate) {
+      final port = _networkSendPort;
+      if (port == null) return false;
+      port.send({'cmd': 'publishMod', 'message': message});
+      return true;
+    }
+    final c = _client;
+    if (c == null) return false;
+    c.publishMessage(
+      moderationTopic,
+      MqttQos.atLeastOnce,
+      Uint8Buffer()..addAll(message),
+      retain: true,
+    );
+    return true;
+  }
+
+  /// Sprachpaket einer gesperrten Station verwerfen
+  bool _audioAllowed(Uint8List packet) {
+    if (_blocked) return false;
+    if (packet.length < 10) return true;
+    final sender = ByteData.sublistView(packet).getUint32(4);
+    final sid = sender & 0x7FFFFFFF;
+    if (sender != sid) moderation.noteGateway(sid);
+    return sid == senderId || moderation.levelOf(sid) == ModerationLevel.none;
+  }
+
+  /// Statusmeldung nach der Sperrliste: gesperrt = weg (null), Mikrofon
+  /// gesperrt = anwesend, aber nie sendend
+  Map<String, dynamic>? _filterCtl(Map<String, dynamic> message) {
+    moderation.observe(message);
+    if (_blocked) return null;
+    final sid = (message['sid'] as num?)?.toInt();
+    if (sid == null || sid == senderId) return message;
+    switch (moderation.levelOf(sid)) {
+      case ModerationLevel.none:
+        return message;
+      case ModerationLevel.ban:
+        return null;
+      case ModerationLevel.mute:
+        if (message['ptt'] != true && message['tx'] != true) return message;
+        return {...message, 'tx': false}..remove('ptt');
+    }
+  }
+
+  String _sentUid = '';
+
+  void _onModerationChanged() {
+    if (_sentUid != moderation.uid) {
+      _sentUid = moderation.uid;
+      _sendPresenceToIsolate();
+    }
+    // Laufende Sendungen und Anzeigen gesperrter Stationen sofort beenden
+    final known = <int>{
+      ..._stations.keys,
+      for (final talkers in _spectrumTalkers.values) ...talkers.keys,
+    };
+    for (final sid in known) {
+      if (sid == senderId) continue;
+      final level = moderation.levelOf(sid);
+      if (level == ModerationLevel.none) continue;
+      _talkingStations.remove(sid);
+      for (final talkers in _spectrumTalkers.values) {
+        talkers.remove(sid);
+      }
+      final ch = _joined;
+      if (ch != null) _ctlCtl.add({'sid': sid, 'ch': ch, 'ptt': false});
+      if (level == ModerationLevel.ban) {
+        _stationCallSigns.remove(sid);
+        _stations.remove(sid);
+        _mapStationRegistry.removeSender(sid);
+      }
+    }
+    final blocked = moderation.banned;
+    if (blocked != _blocked) {
+      _blocked = blocked;
+      AppLogger.info(
+        'MODERATION',
+        blocked ? 'Zugang gesperrt: Funk verlassen' : 'Zugang wieder frei',
+      );
+      if (blocked) {
+        _localPtt = false;
+        _clearStationData();
+        _spectrumTalkers.clear();
+      }
+      _networkSendPort?.send({'cmd': 'blocked', 'on': blocked});
+      if (!blocked) _sendCtl({'hb': true});
+    }
+    notifyListeners();
   }
 
   double? _locationLatitude;
@@ -172,6 +299,22 @@ class MqttService extends ChangeNotifier {
       );
     }
     return List<MapStation>.unmodifiable(stations);
+  }
+
+  /// Wie [stationCallSigns], zusaetzlich mit Kennung (gleiche Reihenfolge)
+  List<StationEntry> stationEntries(String ownCallSign) {
+    final labels = stationCallSigns(ownCallSign);
+    if (_stations.isEmpty) {
+      return [
+        for (final label in labels)
+          StationEntry(sid: senderId, label: label, own: true),
+      ];
+    }
+    final sids = _stations.keys.toList();
+    return [
+      for (var i = 0; i < labels.length && i < sids.length; i++)
+        StationEntry(sid: sids[i], label: labels[i], own: sids[i] == senderId),
+    ];
   }
 
   List<String> stationCallSigns(String ownCallSign) {
@@ -352,11 +495,17 @@ class MqttService extends ChangeNotifier {
       final pm = m.payload;
       if (pm is! MqttPublishMessage) continue;
       final bytes = Uint8List.fromList(pm.payload.message);
-      if (m.topic.endsWith('/audio')) {
-        _audioCtl.add(bytes);
+      if (m.topic == moderationTopic) {
+        final checked = _modGate.check(bytes);
+        if (checked != null) moderation.onMessage(checked);
+      } else if (m.topic.endsWith('/audio')) {
+        if (_audioAllowed(bytes)) _audioCtl.add(bytes);
       } else if (m.topic.endsWith('/ctl')) {
         try {
-          final j = jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>;
+          final j = _filterCtl(
+            jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
+          );
+          if (j == null) continue;
           _handleCtl(j);
           _ctlCtl.add(j);
         } catch (e) {
@@ -409,6 +558,8 @@ class MqttService extends ChangeNotifier {
           'topicPrefix': AppConfig.topicPrefix,
           'clientId': clientId,
           'senderId': senderId,
+          'modTopic': moderationTopic,
+          'modKey': moderation.publicKey,
           'logPath': AppLogger.logFilePath,
         },
         debugName: 'cbfunk-mqtt',
@@ -434,6 +585,11 @@ class MqttService extends ChangeNotifier {
     }
   }
 
+  /// Nur fuer Tests: Nachricht wie vom Netzwerk-Isolate
+  @visibleForTesting
+  void debugHandleMessage(Map<String, Object?> message) =>
+      _handleNetworkMessage(message);
+
   void _handleNetworkMessage(dynamic message) {
     if (message == null) {
       AppLogger.warn(
@@ -446,6 +602,7 @@ class MqttService extends ChangeNotifier {
       _networkReceivePort?.close();
       _networkReceivePort = null;
       _networkConnected = false;
+      moderation.onDisconnected();
       state = LinkState.offline;
       notifyListeners();
       return;
@@ -475,18 +632,27 @@ class MqttService extends ChangeNotifier {
             'MQTT',
             'Statusänderung: state=$state (connected=$_networkConnected)',
           );
+          _networkConnected
+              ? moderation.onConnected()
+              : moderation.onDisconnected();
         }
         notifyListeners();
         break;
       case 'audio':
         final packet = message['packet'];
         if (packet is TransferableTypedData) {
-          _audioCtl.add(packet.materialize().asUint8List());
+          final bytes = packet.materialize().asUint8List();
+          if (_audioAllowed(bytes)) _audioCtl.add(bytes);
         }
         break;
+      case 'mod':
+        final bytes = message['message'];
+        if (bytes is Uint8List) moderation.onMessage(bytes);
+        break;
       case 'ctl':
-        final data = message['data'];
-        if (data is Map<String, dynamic>) {
+        final raw = message['data'];
+        final data = raw is Map<String, dynamic> ? _filterCtl(raw) : null;
+        if (data != null) {
           _recordSpectrumActivity(data);
           _handleCtl(data);
           _ctlCtl.add(data);
@@ -543,6 +709,8 @@ class MqttService extends ChangeNotifier {
     AppLogger.info('MQTT', 'Erfolgreich mit Broker verbunden (online)');
     state = LinkState.online;
     notifyListeners();
+    moderation.onConnected();
+    _client?.subscribe(moderationTopic, MqttQos.atLeastOnce);
     if (_wild) {
       _subscribeWild();
     } else if (_joined != null) {
@@ -562,6 +730,7 @@ class MqttService extends ChangeNotifier {
     );
     _heartbeat?.cancel();
     _localPtt = false;
+    moderation.onDisconnected();
     state = LinkState.connecting;
     notifyListeners();
   }
@@ -569,6 +738,7 @@ class MqttService extends ChangeNotifier {
   void _onDisconnected() {
     AppLogger.warn('MQTT', 'Vom Broker getrennt (offline)');
     _heartbeat?.cancel();
+    moderation.onDisconnected();
     _localPtt = false;
     _clearStationData(clearMap: false);
     state = LinkState.offline;
@@ -577,6 +747,7 @@ class MqttService extends ChangeNotifier {
 
   void disconnect() {
     AppLogger.info('MQTT', 'Verbindung wird getrennt');
+    moderation.onDisconnected();
     if (_useNetworkIsolate) {
       _networkSendPort?.send({'cmd': 'disconnect'});
       _networkConnected = false;
@@ -677,8 +848,10 @@ class MqttService extends ChangeNotifier {
   }
 
   void _sendCtl(Map<String, dynamic> extra) {
+    if (_blocked) return;
     final data = <String, Object?>{
       ...extra,
+      if (moderation.uid.isNotEmpty) 'uid': moderation.uid,
       if (localCallSign.trim().isNotEmpty)
         'callsign': localCallSign.trim().toUpperCase(),
       'loc': _locationSharingEnabled,
@@ -738,6 +911,7 @@ class MqttService extends ChangeNotifier {
 
   void publishPtt(int ch, bool on, int antennaDb) {
     if (ch != _joined) return;
+    if (on && !moderation.mayTransmit) return;
     _localPtt = on;
     _recordSpectrumActivity(<String, dynamic>{
       'sid': senderId,
@@ -752,6 +926,7 @@ class MqttService extends ChangeNotifier {
   }
 
   void publishAudio(Uint8List packet) {
+    if (!moderation.mayTransmit) return;
     if (_useNetworkIsolate) {
       _networkSendPort?.send({
         'cmd': 'publishAudio',
@@ -769,6 +944,10 @@ class MqttService extends ChangeNotifier {
   @override
   void dispose() {
     AppLogger.info('MQTT', 'MqttService wird disposed');
+    moderation
+      ..removeListener(_onModerationChanged)
+      ..publisher = null
+      ..dispose();
     if (_useNetworkIsolate) {
       _networkSendPort?.send({'cmd': 'shutdown'});
       _networkReceivePort?.close();
@@ -827,6 +1006,8 @@ void _mqttNetworkWorker(Map<String, Object> args) {
       final prefix = args['topicPrefix']! as String;
       final clientId = args['clientId']! as String;
       final senderId = args['senderId']! as int;
+      final modTopic = args['modTopic']! as String;
+      final modGate = ModerationGate(args['modKey']! as String);
       MqttServerClient? client;
       StreamSubscription<List<MqttReceivedMessage<MqttMessage>>>? updates;
       Timer? heartbeat;
@@ -838,12 +1019,17 @@ void _mqttNetworkWorker(Map<String, Object> args) {
       int? channel;
       // Rufzeichen fuer die Heartbeats dieses Isolates (vom Haupt-Isolate)
       String callSign = '';
+      // Feste ID der Installation; blocked = vom Admin gesperrt: nur noch
+      // die Sperrliste mitlesen, sonst weder senden noch empfangen
+      String uid = '';
+      bool blocked = false;
       String topic(int ch, String sub) => '$prefix/ch/$ch/$sub';
 
       /// Heartbeats tragen das Rufzeichen mit, damit andere Stationen es
       /// auch ohne PTT sehen (wie unter Android).
       Map<String, dynamic> withCallSign(Map<String, dynamic> extra) => {
         if (callSign.isNotEmpty) 'callsign': callSign,
+        if (uid.isNotEmpty) 'uid': uid,
         ...extra,
       };
 
@@ -856,7 +1042,7 @@ void _mqttNetworkWorker(Map<String, Object> args) {
       void sendCtl(Map<String, dynamic> extra) {
         final c = client;
         final ch = channel;
-        if (c == null || !connected || ch == null) return;
+        if (c == null || !connected || ch == null || blocked) return;
         try {
           final payload = Uint8Buffer()
             ..addAll(
@@ -868,9 +1054,17 @@ void _mqttNetworkWorker(Map<String, Object> args) {
         }
       }
 
+      void subscribeModeration() {
+        try {
+          client?.subscribe(modTopic, MqttQos.atLeastOnce);
+        } catch (e) {
+          writeIsolateLog('ERROR', 'Sperrliste abonnieren fehlgeschlagen', e);
+        }
+      }
+
       void subscribeCurrentChannel() {
         final c = client;
-        if (c == null || !connected) return;
+        if (c == null || !connected || blocked) return;
         try {
           if (scanning) {
             writeIsolateLog(
@@ -898,6 +1092,7 @@ void _mqttNetworkWorker(Map<String, Object> args) {
         connected = true;
         connecting = false;
         sendState();
+        subscribeModeration();
         subscribeCurrentChannel();
         sendCtl(withCallSign({'hb': true, 'tx': localTx}));
         heartbeat?.cancel();
@@ -974,7 +1169,12 @@ void _mqttNetworkWorker(Map<String, Object> args) {
                 final mqttMessage = message.payload;
                 if (mqttMessage is! MqttPublishMessage) continue;
                 final bytes = Uint8List.fromList(mqttMessage.payload.message);
-                if (message.topic.endsWith('/audio')) {
+                if (message.topic == modTopic) {
+                  final checked = modGate.check(bytes);
+                  if (checked != null) {
+                    mainPort.send({'kind': 'mod', 'message': checked});
+                  }
+                } else if (message.topic.endsWith('/audio')) {
                   mainPort.send({
                     'kind': 'audio',
                     'packet': TransferableTypedData.fromList([bytes]),
@@ -1091,6 +1291,47 @@ void _mqttNetworkWorker(Map<String, Object> args) {
             case 'presence':
               final next = raw['callsign'];
               if (next is String) callSign = next.trim().toUpperCase();
+              final id = raw['uid'];
+              if (id is String) uid = id;
+              break;
+            case 'blocked':
+              final next = raw['on'] == true;
+              if (blocked == next) break;
+              blocked = next;
+              if (!connected) break;
+              if (blocked) {
+                localTx = false;
+                for (final t in [
+                  if (scanning)
+                    '$prefix/ch/+/audio'
+                  else if (channel != null)
+                    topic(channel!, 'audio'),
+                  '$prefix/ch/+/ctl',
+                ]) {
+                  try {
+                    client?.unsubscribe(t);
+                  } catch (_) {}
+                }
+              } else {
+                subscribeCurrentChannel();
+                sendCtl(withCallSign({'hb': true}));
+              }
+              break;
+            case 'publishMod':
+              final message = raw['message'];
+              final c = client;
+              if (message is Uint8List && connected && c != null) {
+                try {
+                  c.publishMessage(
+                    modTopic,
+                    MqttQos.atLeastOnce,
+                    Uint8Buffer()..addAll(message),
+                    retain: true,
+                  );
+                } catch (e) {
+                  writeIsolateLog('WARN', 'Sperrliste nicht gesendet', e);
+                }
+              }
               break;
             case 'publishCtl':
               final data = raw['data'];
@@ -1106,6 +1347,7 @@ void _mqttNetworkWorker(Map<String, Object> args) {
               final c = client;
               if (packet is TransferableTypedData &&
                   connected &&
+                  !blocked &&
                   ch != null &&
                   c != null) {
                 try {

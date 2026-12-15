@@ -763,6 +763,8 @@ class AudioEngine {
     if (!gw && state.parrot) return;
     final fromGateway = (p.sender & 0x80000000) != 0;
     final realSender = p.sender & 0x7FFFFFFF;
+    // Lokal ignoriert: nur fuer die eigenen Ohren, nicht im Gateway-Betrieb
+    if (!gw && mqtt.moderation.isIgnored(realSender)) return;
     if (gw && fromGateway) return; // Gateways koppeln sich nicht gegenseitig
 
     if (p.channel != state.channel) {

@@ -30,6 +30,7 @@ class RadioController extends ChangeNotifier
   RadioController(this.mqtt) {
     WidgetsBinding.instance.addObserver(this);
     mqtt.addListener(notifyListeners);
+    mqtt.moderation.addListener(_onModerationChanged);
     audio = AudioEngine(mqtt, this)
       ..onLevel = _onLevel
       ..onStatus = _changed
@@ -246,6 +247,8 @@ class RadioController extends ChangeNotifier
   String get statusDetail {
     // TX/PTT feedback must remain visible even if a previous RX warning is
     // still being cleared by the audio output watchdog.
+    final locked = mqtt.moderation.ownNotice;
+    if (locked != null && !parrot) return locked;
     if (transmitting) {
       return digitalTransmitActive
           ? 'Digitalsignal wird über Kanal $channel gesendet'
@@ -448,6 +451,7 @@ class RadioController extends ChangeNotifier
   }
 
   Future<void> loadSettings() async {
+    unawaited(mqtt.moderation.load());
     final p = await _openPreferences();
     if (p == null) {
       _finishLoadingSettings();
@@ -1343,6 +1347,13 @@ class RadioController extends ChangeNotifier
     _changed();
   }
 
+  /// Vom Admin gesperrt: laufende Sendung sofort beenden
+  void _onModerationChanged() {
+    if (mqtt.moderation.mayTransmit || parrot || !transmitting) return;
+    AppLogger.info('RADIO', 'Sendung beendet: vom Admin gesperrt');
+    _digitalTransmitActive ? cancelDigitalTransmission() : pttUp();
+  }
+
   // ---------- PTT ----------
   void pttPress() {
     if (toggleInsteadOfHold) {
@@ -1358,6 +1369,10 @@ class RadioController extends ChangeNotifier
 
   void pttDown() {
     if (!power || transmitting || gatewayEnabled || _digitalTransmitActive) {
+      return;
+    }
+    if (!parrot && !mqtt.moderation.mayTransmit) {
+      _changed();
       return;
     }
     if (scanning) _stopScan();
@@ -1397,6 +1412,8 @@ class RadioController extends ChangeNotifier
     if (mqtt.state != LinkState.online) {
       throw StateError('Keine MQTT-Verbindung – Senden nicht möglich');
     }
+    final locked = mqtt.moderation.ownNotice;
+    if (locked != null) throw StateError(locked);
 
     final token = ++_digitalTransmitToken;
     final cancelled = Completer<void>();
@@ -1632,6 +1649,7 @@ class RadioController extends ChangeNotifier
     audio.dispose();
     _digitalSamples.close();
     mqtt.removeListener(notifyListeners);
+    mqtt.moderation.removeListener(_onModerationChanged);
     aprs.dispose();
     zello.dispose();
     sMeterListenable.dispose();
