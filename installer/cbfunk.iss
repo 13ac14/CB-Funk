@@ -19,6 +19,15 @@ AppId={{4B1C33F2-63C4-4100-8688-0F36D60F0972}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher=CB-Funk
+; Vollstaendige Dateieigenschaften der Setup-EXE (Rechtsklick > Eigenschaften >
+; Details). Ohne sie stufen Virenscanner unsignierte Programme eher falsch ein.
+VersionInfoVersion={#AppVersion}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoProductName={#AppName}
+VersionInfoCompany=CB-Funk
+VersionInfoDescription={#AppName} Setup
+VersionInfoCopyright=Copyright (C) 2026 CB-Funk
+VersionInfoOriginalFileName=CB-Funk-Setup-{#AppVersion}.exe
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -26,8 +35,11 @@ OutputDir=Output
 OutputBaseFilename=CB-Funk-Setup-{#AppVersion}
 SetupIconFile=..\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#AppExe}
-Compression=lzma2
-SolidCompression=yes
+; Seit 1.4.47 bewusst einfach gepackt: jede Datei einzeln statt alles in einem
+; LZMA-Block. Das Setup wird dadurch groesser, Virenscanner koennen den Inhalt
+; aber leichter lesen.
+Compression=zip/9
+SolidCompression=no
 WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
@@ -51,10 +63,11 @@ Type: files; Name: "{app}\screen_retriever_windows_plugin.dll"
 [Files]
 ; Enthaelt auch Fremdsoftware, jeweils unveraendert und mit Lizenz-/Quellenhinweis:
 ;   {app}\rtlsdr.dll           RTL-SDR Blog V1.4.1, GPL-2.0  (COPYING-/README-rtl-sdr.txt)
-;   {app}\tools\zadig.exe     Zadig 2.9 (Akeo), GPL-3.0     (tools\COPYING-/README-zadig.txt)
-;     Zadig richtet den WinUSB-Treiber fuer den RTL-SDR-Stick ein und wird nur
-;     auf Knopfdruck im SDR-Fenster gestartet (Windows fragt nach Adminrechten).
-Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; Zadig (USB-Treiber fuer den SDR-Stick) liegt seit 1.4.47 NICHT mehr bei: ein
+; gepackter (UPX) Treiber-Installer mit Adminrechten macht Virenscanner
+; misstrauisch. Ohne ihn oeffnet das SDR-Fenster die offizielle Seite
+; zadig.akeo.ie. Ein schon installiertes tools\zadig.exe bleibt erhalten.
+Source: "{#SourceDir}\*"; Excludes: "\tools"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Registry]
 ; Bei einem Absturz legt Windows ein Speicherabbild nach

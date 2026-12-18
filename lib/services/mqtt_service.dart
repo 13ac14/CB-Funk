@@ -12,10 +12,18 @@ import 'package:typed_data/typed_buffers.dart';
 import '../config/app_config.dart';
 import 'location_privacy.dart';
 import 'app_logger.dart';
+import 'cb2/cb2_config_message.dart';
+import 'cb2/cb2_config_store.dart';
+import 'cb2/cb2_settings.dart';
+import 'cb2/cb2_worker.dart';
 import 'map_station_registry.dart';
 import 'moderation/moderation_service.dart';
 
 enum LinkState { offline, connecting, online }
+
+/// Funknetze: CB 1 = eigener Server, CB 2 = zweites Netz (nur Windows).
+/// Es ist immer nur eines verbunden.
+enum FunkNet { cb1, cb2 }
 
 /// Eintrag der Stationsliste mit Kennung (fuer das Klickmenue)
 class StationEntry {
@@ -34,15 +42,26 @@ class StationEntry {
 ///   cbfunk/ch/<n>/audio  -> Audio-Pakete (QoS 0, siehe AudioPacket)
 ///   cbfunk/ch/<n>/ctl    -> JSON: PTT-Status und Heartbeat (QoS 1)
 ///   cbfunk/mod/list      -> unterschriebene Sperrliste (gespeichert)
+///   cbfunk/cb2/config    -> Serverdaten fuer CB 2 (gespeichert,
+///                           verschluesselt und unterschrieben)
 class MqttService extends ChangeNotifier {
-  MqttService({ModerationService? moderation, String? moderationTopic})
-    : moderation = moderation ?? ModerationService(),
-      moderationTopic = moderationTopic ?? '${AppConfig.topicPrefix}/mod/list' {
+  MqttService({
+    ModerationService? moderation,
+    String? moderationTopic,
+    Cb2ConfigStore Function(ModerationService)? cb2Config,
+  }) : moderation = moderation ?? ModerationService(),
+       moderationTopic =
+           moderationTopic ?? '${AppConfig.topicPrefix}/mod/list' {
     this.moderation
       ..setOwn(call: '', sid: senderId)
       ..publisher = _publishModeration
       ..addListener(_onModerationChanged);
+    this.cb2Config = (cb2Config ?? Cb2ConfigStore.new)(this.moderation)
+      ..publisher = _publishCb2Config;
   }
+
+  /// Serverdaten fuer CB 2, kommen ueber CB 1
+  late final Cb2ConfigStore cb2Config;
 
   /// Sperrliste der Admins und lokal ignorierte Stationen. Gesperrte werden
   /// hier zentral ausgefiltert (Sprache, SSTV, Packet, Zello-Bruecke).
@@ -109,8 +128,92 @@ class MqttService extends ChangeNotifier {
     _networkSendPort?.send({'cmd': 'blocked', 'on': _blocked});
   }
 
+  // ---- Netzwahl CB 1 / CB 2 ----
+  FunkNet _network = FunkNet.cb1;
+  FunkNet get network => _network;
+  Cb2Server _cb2Server = Cb2Server.empty;
+  bool _switching = false;
+
+  /// Nach dem Umschalten bis zur naechsten PTT nichts Eigenes senden: Roger-
+  /// Piep und Echo der letzten Sendung gehoeren noch ins andere Netz.
+  bool _holdVoice = false;
+
+  /// Nur fuer Pruefungen am echten Server: auf CB 2 nichts senden
+  @visibleForTesting
+  static bool cb2ListenOnly = false;
+
+  /// Nur fuer Tests: anderer Server statt CB 1
+  @visibleForTesting
+  static (String, int)? cb1Address;
+
+  /// Nur fuer Tests: Pfad der opus.dll
+  @visibleForTesting
+  static String? cb2OpusPath;
+
+  /// Trennt das bisherige Netz vollstaendig und verbindet erst danach das
+  /// andere. Kanal und Suchlauf bleiben, [connect] = false bei Power aus.
+  Future<void> switchNetwork(
+    FunkNet next, {
+    Cb2Server? server,
+    bool connect = true,
+  }) async {
+    if (!_useNetworkIsolate || _switching) return;
+    final newServer = server ?? _cb2Server;
+    if (next == _network && (next == FunkNet.cb1 || newServer == _cb2Server)) {
+      return;
+    }
+    if (next == FunkNet.cb2 && !newServer.complete) {
+      throw StateError('Für CB 2 fehlen die Serverdaten');
+    }
+    _switching = true;
+    try {
+      AppLogger.info(
+        'MQTT',
+        'Netz umschalten: ${_network.name} -> ${next.name}',
+      );
+      _network = next;
+      _cb2Server = newServer;
+      _holdVoice = true;
+      _localPtt = false;
+      while (_connectInProgress) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      _stopNetworkIsolate();
+      _clearStationData();
+      _spectrumTalkers.clear();
+      _spectrumRecent.clear();
+      state = LinkState.offline;
+      notifyListeners();
+    } finally {
+      _switching = false;
+    }
+    if (connect) await this.connect();
+  }
+
+  /// Ab sofort kommt aus dem alten Netz nichts mehr an (Empfangsweg ist zu),
+  /// auch wenn sein Isolate sich erst noch sauber abmeldet.
+  void _stopNetworkIsolate() {
+    final isolate = _networkIsolate;
+    _networkSendPort?.send({'cmd': 'shutdown'});
+    _networkReceivePort?.close();
+    _networkReceivePort = null;
+    _networkIsolate = null;
+    _networkSendPort = null;
+    _networkReady = null;
+    _networkConnected = false;
+    moderation.onDisconnected();
+    cb2Config.onDisconnected();
+    if (isolate != null) {
+      Timer(const Duration(seconds: 2), () {
+        isolate.kill(priority: Isolate.immediate);
+      });
+    }
+  }
+
   // ---- Moderation ----
   bool _publishModeration(Uint8List message) {
+    // Die Sperrliste gehoert nur auf den eigenen Server
+    if (_network != FunkNet.cb1) return false;
     if (state != LinkState.online) return false;
     if (_useNetworkIsolate) {
       final port = _networkSendPort;
@@ -126,6 +229,15 @@ class MqttService extends ChangeNotifier {
       Uint8Buffer()..addAll(message),
       retain: true,
     );
+    return true;
+  }
+
+  bool _publishCb2Config(Uint8List message) {
+    final port = _networkSendPort;
+    if (_network != FunkNet.cb1 || state != LinkState.online || port == null) {
+      return false;
+    }
+    port.send({'cmd': 'publishCb2Config', 'message': message});
     return true;
   }
 
@@ -374,10 +486,12 @@ class MqttService extends ChangeNotifier {
   String topic(int ch, String sub) => '${AppConfig.topicPrefix}/ch/$ch/$sub';
 
   Future<void> connect() async {
-    if (_connectInProgress || transportConnected) return;
+    if (_connectInProgress || _switching || transportConnected) return;
     AppLogger.info(
       'MQTT',
-      'Verbindungsaufbau gestartet (Host: ${AppConfig.mqttHost}:${AppConfig.mqttPort}, Isolate-Modus: $_useNetworkIsolate)',
+      _network == FunkNet.cb2
+          ? 'Verbindungsaufbau gestartet (CB 2)'
+          : 'Verbindungsaufbau gestartet (Host: ${AppConfig.mqttHost}:${AppConfig.mqttPort}, Isolate-Modus: $_useNetworkIsolate)',
     );
     if (_useNetworkIsolate) {
       _connectInProgress = true;
@@ -458,7 +572,7 @@ class MqttService extends ChangeNotifier {
   }
 
   Future<void> reconnectIfDisconnected({bool force = false}) async {
-    if (_connectInProgress) return;
+    if (_connectInProgress || _switching) return;
     if (!force && transportConnected && state == LinkState.online) return;
 
     AppLogger.info(
@@ -547,14 +661,24 @@ class MqttService extends ChangeNotifier {
 
     try {
       AppLogger.info('MQTT', 'Starte cbfunk-mqtt Isolate...');
+      final cb2 = _network == FunkNet.cb2;
       _networkIsolate = await Isolate.spawn<Map<String, Object>>(
-        _mqttNetworkWorker,
+        cb2 ? cb2NetworkWorker : _mqttNetworkWorker,
         <String, Object>{
           'mainPort': receivePort.sendPort,
-          'host': AppConfig.mqttHost,
-          'port': AppConfig.mqttPort,
-          'username': AppConfig.mqttUser,
-          'password': AppConfig.mqttPassword,
+          if (cb2) ...{
+            'url': _cb2Server.url,
+            'username': _cb2Server.user,
+            'password': _cb2Server.password,
+            'listenOnly': cb2ListenOnly,
+            'opusPath': ?cb2OpusPath,
+          } else ...{
+            'host': cb1Address?.$1 ?? AppConfig.mqttHost,
+            'port': cb1Address?.$2 ?? AppConfig.mqttPort,
+            'cb2Topic': cb2Config.topic,
+            'username': AppConfig.mqttUser,
+            'password': AppConfig.mqttPassword,
+          },
           'topicPrefix': AppConfig.topicPrefix,
           'clientId': clientId,
           'senderId': senderId,
@@ -562,7 +686,7 @@ class MqttService extends ChangeNotifier {
           'modKey': moderation.publicKey,
           'logPath': AppLogger.logFilePath,
         },
-        debugName: 'cbfunk-mqtt',
+        debugName: cb2 ? 'cbfunk-cb2' : 'cbfunk-mqtt',
         onExit: receivePort.sendPort,
         onError: errorPort.sendPort,
       );
@@ -603,6 +727,7 @@ class MqttService extends ChangeNotifier {
       _networkReceivePort = null;
       _networkConnected = false;
       moderation.onDisconnected();
+      cb2Config.onDisconnected();
       state = LinkState.offline;
       notifyListeners();
       return;
@@ -635,6 +760,9 @@ class MqttService extends ChangeNotifier {
           _networkConnected
               ? moderation.onConnected()
               : moderation.onDisconnected();
+          _networkConnected && _network == FunkNet.cb1
+              ? cb2Config.onConnected()
+              : cb2Config.onDisconnected();
         }
         notifyListeners();
         break;
@@ -648,6 +776,10 @@ class MqttService extends ChangeNotifier {
       case 'mod':
         final bytes = message['message'];
         if (bytes is Uint8List) moderation.onMessage(bytes);
+        break;
+      case 'cb2Config':
+        final bytes = message['message'];
+        if (bytes is Uint8List) unawaited(cb2Config.onMessage(bytes));
         break;
       case 'ctl':
         final raw = message['data'];
@@ -748,6 +880,7 @@ class MqttService extends ChangeNotifier {
   void disconnect() {
     AppLogger.info('MQTT', 'Verbindung wird getrennt');
     moderation.onDisconnected();
+    cb2Config.onDisconnected();
     if (_useNetworkIsolate) {
       _networkSendPort?.send({'cmd': 'disconnect'});
       _networkConnected = false;
@@ -912,6 +1045,7 @@ class MqttService extends ChangeNotifier {
   void publishPtt(int ch, bool on, int antennaDb) {
     if (ch != _joined) return;
     if (on && !moderation.mayTransmit) return;
+    if (on) _holdVoice = false;
     _localPtt = on;
     _recordSpectrumActivity(<String, dynamic>{
       'sid': senderId,
@@ -927,6 +1061,11 @@ class MqttService extends ChangeNotifier {
 
   void publishAudio(Uint8List packet) {
     if (!moderation.mayTransmit) return;
+    if (_holdVoice &&
+        packet.length >= 8 &&
+        (ByteData.sublistView(packet).getUint32(4) & 0x7FFFFFFF) == senderId) {
+      return;
+    }
     if (_useNetworkIsolate) {
       _networkSendPort?.send({
         'cmd': 'publishAudio',
@@ -944,6 +1083,7 @@ class MqttService extends ChangeNotifier {
   @override
   void dispose() {
     AppLogger.info('MQTT', 'MqttService wird disposed');
+    cb2Config.dispose();
     moderation
       ..removeListener(_onModerationChanged)
       ..publisher = null
@@ -1008,6 +1148,8 @@ void _mqttNetworkWorker(Map<String, Object> args) {
       final senderId = args['senderId']! as int;
       final modTopic = args['modTopic']! as String;
       final modGate = ModerationGate(args['modKey']! as String);
+      final cb2Topic = args['cb2Topic']! as String;
+      final cb2Gate = Cb2ConfigGate(args['modKey']! as String);
       MqttServerClient? client;
       StreamSubscription<List<MqttReceivedMessage<MqttMessage>>>? updates;
       Timer? heartbeat;
@@ -1062,6 +1204,14 @@ void _mqttNetworkWorker(Map<String, Object> args) {
         }
       }
 
+      void subscribeCb2Config() {
+        try {
+          client?.subscribe(cb2Topic, MqttQos.atLeastOnce);
+        } catch (e) {
+          writeIsolateLog('ERROR', 'CB-2-Daten abonnieren fehlgeschlagen', e);
+        }
+      }
+
       void subscribeCurrentChannel() {
         final c = client;
         if (c == null || !connected || blocked) return;
@@ -1093,6 +1243,7 @@ void _mqttNetworkWorker(Map<String, Object> args) {
         connecting = false;
         sendState();
         subscribeModeration();
+        subscribeCb2Config();
         subscribeCurrentChannel();
         sendCtl(withCallSign({'hb': true, 'tx': localTx}));
         heartbeat?.cancel();
@@ -1173,6 +1324,11 @@ void _mqttNetworkWorker(Map<String, Object> args) {
                   final checked = modGate.check(bytes);
                   if (checked != null) {
                     mainPort.send({'kind': 'mod', 'message': checked});
+                  }
+                } else if (message.topic == cb2Topic) {
+                  final checked = cb2Gate.check(bytes);
+                  if (checked != null) {
+                    mainPort.send({'kind': 'cb2Config', 'message': checked});
                   }
                 } else if (message.topic.endsWith('/audio')) {
                   mainPort.send({
@@ -1330,6 +1486,22 @@ void _mqttNetworkWorker(Map<String, Object> args) {
                   );
                 } catch (e) {
                   writeIsolateLog('WARN', 'Sperrliste nicht gesendet', e);
+                }
+              }
+              break;
+            case 'publishCb2Config':
+              final message = raw['message'];
+              final c = client;
+              if (message is Uint8List && connected && c != null) {
+                try {
+                  c.publishMessage(
+                    cb2Topic,
+                    MqttQos.atLeastOnce,
+                    Uint8Buffer()..addAll(message),
+                    retain: true,
+                  );
+                } catch (e) {
+                  writeIsolateLog('WARN', 'CB-2-Daten nicht gesendet', e);
                 }
               }
               break;

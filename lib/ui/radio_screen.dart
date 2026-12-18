@@ -8,8 +8,10 @@ import 'package:provider/provider.dart';
 import '../platform/desktop_window.dart';
 import '../models/enums.dart';
 import '../services/mqtt_service.dart';
+import '../services/user_map/user_map_service.dart';
 import '../state/radio_controller.dart';
 import 'settings_screen.dart';
+import 'user_map_screen.dart';
 import 'live_map_screen.dart';
 import 'digital_radio_overlay.dart';
 import 'station_menu.dart';
@@ -17,6 +19,7 @@ import 'theme.dart';
 import 'widgets/baked_paint.dart';
 import 'widgets/knob.dart';
 import 'widgets/lcd_display.dart';
+import 'widgets/net_switch.dart';
 import 'widgets/radio_button.dart';
 import '../services/packet_radio_service.dart';
 import '../services/packet_telnet_service.dart';
@@ -35,6 +38,8 @@ class RadioScreen extends StatefulWidget {
 
 class _RadioScreenState extends State<RadioScreen> {
   bool _showMap = false;
+  bool _showUserMap = false;
+  UserMapService? _userMap;
   DigitalOverlayMode? _digitalOverlay;
   SstvService? _sstvService;
   PacketRadioService? _packetRadioService;
@@ -60,6 +65,7 @@ class _RadioScreenState extends State<RadioScreen> {
       _packetTelnet = PacketTelnetService(defaultCallSign: () => radio.callSign)
         ..load();
       _meshService = MeshService()..load();
+      _userMap = UserMapService(radio.mqtt);
       final sdr = SdrService(radio)..load();
       _sdrService = sdr;
       radio.externalCarrier = sdr.carrierOn;
@@ -73,6 +79,7 @@ class _RadioScreenState extends State<RadioScreen> {
     _packetRadioService?.dispose();
     _packetTelnet?.dispose();
     _meshService?.dispose();
+    _userMap?.dispose();
     final sdr = _sdrService;
     if (sdr != null) {
       if (sdr.radio.externalCarrier == sdr.carrierOn) {
@@ -105,6 +112,12 @@ class _RadioScreenState extends State<RadioScreen> {
     final r = context.watch<RadioController>();
     if (Platform.isWindows && _showMap) {
       return LiveMapScreen(onBack: () => setState(() => _showMap = false));
+    }
+    if (_userMap != null && _showUserMap) {
+      return UserMapScreen(
+        service: _userMap!,
+        onBack: () => setState(() => _showUserMap = false),
+      );
     }
     // Das Funkgeraet ist eine feste Gestaltung: Eine stark vergroesserte
     // System-Schrift (Android "Schriftgroesse") sprengt sonst Tasten und
@@ -374,7 +387,27 @@ class _RadioScreenState extends State<RadioScreen> {
       if (Platform.isWindows) ...[
         Expanded(flex: 5, child: _onlineStations(r)),
         const SizedBox(height: 8),
-        Expanded(flex: 4, child: _speakerGrille()),
+        // Die Taste nimmt nur dem Ziergitter Platz weg
+        Expanded(
+          flex: 4,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_userMap != null) ...[
+                RadioKey(
+                  label: 'MAP USER',
+                  onTap: () => setState(() => _showUserMap = true),
+                  height: 37,
+                  fontSize: 11,
+                  warmStyle: false,
+                  raisedStyle: true,
+                ),
+                const SizedBox(height: 8),
+              ],
+              Expanded(child: _speakerGrille()),
+            ],
+          ),
+        ),
       ] else
         Expanded(child: _speakerGrille()),
       const SizedBox(height: 8),
@@ -764,9 +797,26 @@ class _RadioScreenState extends State<RadioScreen> {
         ),
       ),
       const SizedBox(height: 10),
+      if (Platform.isWindows) ...[
+        NetSwitch(
+          network: r.network,
+          link: r.mqtt.state,
+          power: r.power,
+          onSelect: (net) => unawaited(_selectNetwork(r, net)),
+        ),
+        const SizedBox(height: 10),
+      ],
       Expanded(child: _desktopPtt(r)),
     ],
   );
+
+  Future<void> _selectNetwork(RadioController r, FunkNet net) async {
+    final problem = await r.selectNetwork(net);
+    if (problem == null || !mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(problem)));
+  }
 
   Widget _desktopCard({
     required Widget child,
@@ -856,7 +906,7 @@ class _RadioScreenState extends State<RadioScreen> {
           key('BEEP', r.cycleBeep, active: r.beep),
           key('PAPAGEI', r.toggleParrot, active: r.parrot),
           key('SETUP', () => showSettings(context)),
-          if (Platform.isWindows && onShowMap != null) key('MAP', onShowMap),
+          if (Platform.isWindows && onShowMap != null) key('APRS', onShowMap),
         ]),
         if (Platform.isWindows)
           row([
@@ -1605,7 +1655,7 @@ class _SpectrumPainter extends CustomPainter {
       !listEquals(oldDelegate.sdrBusy, sdrBusy);
 }
 
-/// Metallrahmen der PTT-Taste mit Griffrillen oben und unten
+/// Metallrahmen der PTT-Taste mit Griffrillen unten
 class _PttPainter extends CustomPainter {
   const _PttPainter({required this.transmitting});
 
@@ -1657,25 +1707,23 @@ class _PttPainter extends CustomPainter {
     );
     final left = key.left + 13;
     final right = key.right - 13;
-    final block = size.height * 0.24;
-    for (final from in [key.top + 18, key.bottom - 18 - block]) {
-      for (var y = from; y <= from + block; y += 10) {
-        canvas.drawLine(
-          Offset(left, y),
-          Offset(right, y),
-          Paint()
-            ..color = const Color(0x8C000000)
-            ..strokeWidth = 2.2
-            ..strokeCap = StrokeCap.round,
-        );
-        canvas.drawLine(
-          Offset(left, y + 2),
-          Offset(right, y + 2),
-          Paint()
-            ..color = const Color(0x30FFFFFF)
-            ..strokeWidth = 1,
-        );
-      }
+    final from = key.bottom - 18 - size.height * 0.24;
+    for (var y = from; y <= key.bottom - 18; y += 10) {
+      canvas.drawLine(
+        Offset(left, y),
+        Offset(right, y),
+        Paint()
+          ..color = const Color(0x8C000000)
+          ..strokeWidth = 2.2
+          ..strokeCap = StrokeCap.round,
+      );
+      canvas.drawLine(
+        Offset(left, y + 2),
+        Offset(right, y + 2),
+        Paint()
+          ..color = const Color(0x30FFFFFF)
+          ..strokeWidth = 1,
+      );
     }
   }
 

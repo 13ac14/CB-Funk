@@ -23,14 +23,21 @@ class RadioZelloLink implements ZelloRadioLink {
   @override
   int get antennaDb => radio.antenna.db;
 
-  @override
-  bool get networkOnline => radio.mqtt.state == LinkState.online;
+  /// Die Bruecke gehoert zu CB 1; auf CB 2 ruht sie, damit nichts ungefragt
+  /// in ein fremdes Netz (oder von dort nach Zello) laeuft.
+  bool get _ownNetwork => radio.mqtt.network == FunkNet.cb1;
 
   @override
-  Stream<Uint8List> get networkAudio => radio.mqtt.audioStream;
+  bool get networkOnline => _ownNetwork && radio.mqtt.state == LinkState.online;
 
   @override
-  void publishAudio(Uint8List packet) => radio.mqtt.publishAudio(packet);
+  Stream<Uint8List> get networkAudio =>
+      radio.mqtt.audioStream.where((_) => _ownNetwork);
+
+  @override
+  void publishAudio(Uint8List packet) {
+    if (_ownNetwork) radio.mqtt.publishAudio(packet);
+  }
 
   @override
   void addListener(VoidCallback listener) => radio.addListener(listener);

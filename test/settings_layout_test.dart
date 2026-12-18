@@ -93,19 +93,20 @@ void main() {
       await settle(tester);
       expect(find.text('Zurück'), findsOneWidget);
       // Rufzeichen und Kanal bleiben auch im Kasten sichtbar
-      expect(find.byType(TextField), findsOneWidget);
+      expect(find.widgetWithText(TextField, 'DK-ALPHA'), findsOneWidget);
       expect(find.text('KANAL 11'), findsOneWidget);
       _controls().forEach((k, v) => total[k] = (total[k] ?? 0) + v);
       await tester.tap(find.text('Zurück'));
       await settle(tester);
       expect(find.text(_sections.first), findsOneWidget);
     }
-    // Bestand des bisherigen Menues (Windows-Bereiche eingeschlossen)
+    // Bestand des bisherigen Menues (Windows-Bereiche eingeschlossen), dazu
+    // Map User: 1 Haken und 2 Auswahlpunkte
     expect(total, {
       'Switch': 11,
       'Slider': 9,
-      'Checkbox': 1,
-      'Radio': 17,
+      'Checkbox': 1 + 1,
+      'Radio': 17 + 2,
       'Anlernen': 19,
       'Geraeteauswahl': 2,
       'Hilfe': 7,

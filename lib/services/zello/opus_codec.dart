@@ -34,6 +34,11 @@ class OpusLibrary {
             Void Function(Pointer<Void>),
             void Function(Pointer<Void>)
           >('opus_encoder_destroy'),
+      _encoderControl = lib
+          .lookupFunction<
+            Int32 Function(Pointer<Void>, Int32, VarArgs<(Int32,)>),
+            int Function(Pointer<Void>, int, int)
+          >('opus_encoder_ctl'),
       _decoderCreate = lib
           .lookupFunction<
             Pointer<Void> Function(Int32, Int32, Pointer<Int32>),
@@ -76,6 +81,7 @@ class OpusLibrary {
   final int Function(Pointer<Void>, Pointer<Int16>, int, Pointer<Uint8>, int)
   _encode;
   final void Function(Pointer<Void>) _encoderDestroy;
+  final int Function(Pointer<Void>, int, int) _encoderControl;
   final Pointer<Void> Function(int, int, Pointer<Int32>) _decoderCreate;
   final int Function(
     Pointer<Void>,
@@ -91,7 +97,7 @@ class OpusLibrary {
 
 /// Mono-Opus-Encoder fuer Sprache.
 class OpusEncoder {
-  OpusEncoder(this.sampleRate, {int application = voip})
+  OpusEncoder(this.sampleRate, {int application = voip, int? bitrate})
     : _opus = OpusLibrary.instance {
     final error = calloc<Int32>();
     try {
@@ -101,12 +107,16 @@ class OpusEncoder {
           'Opus-Encoder nicht verfügbar (Fehler ${error.value})',
         );
       }
+      if (bitrate != null) {
+        _opus._encoderControl(_state, _setBitrate, bitrate);
+      }
     } finally {
       calloc.free(error);
     }
   }
 
   static const int voip = 2048;
+  static const int _setBitrate = 4002;
 
   final int sampleRate;
   final OpusLibrary _opus;

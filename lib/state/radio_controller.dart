@@ -20,7 +20,9 @@ import '../services/app_logger.dart';
 import '../services/aprs/aprs_service.dart';
 import '../services/zello/radio_zello_link.dart';
 import '../services/zello/zello_service.dart';
+import '../services/cb2/cb2_settings.dart';
 import '../services/mqtt_service.dart';
+import '../services/user_map/map_user_location.dart';
 import 'key_bindings.dart';
 
 /// Zentraler Zustand des Funkgeraets (Display, Regler, Tasten, Einstellungen).
@@ -452,6 +454,11 @@ class RadioController extends ChangeNotifier
 
   Future<void> loadSettings() async {
     unawaited(mqtt.moderation.load());
+    unawaited(mqtt.cb2Config.load());
+    if (Platform.isWindows) {
+      mapUser.addListener(_publishMapUser);
+      unawaited(mapUser.load());
+    }
     final p = await _openPreferences();
     if (p == null) {
       _finishLoadingSettings();
@@ -832,16 +839,55 @@ class RadioController extends ChangeNotifier
     required bool precise,
     required bool enabled,
   }) {
-    mqtt.setLocationCoordinates(
-      latitude: latitude,
-      longitude: longitude,
-      precise: precise,
-      enabled: enabled,
-    );
+    if (mapUser.active) {
+      _publishMapUser();
+    } else {
+      mqtt.setLocationCoordinates(
+        latitude: latitude,
+        longitude: longitude,
+        precise: precise,
+        enabled: enabled,
+      );
+    }
     aprs.setPosition(
       enabled ? latitude : null,
       enabled ? longitude : null,
       precise: precise,
+    );
+  }
+
+  // ---------- Map User ----------
+  /// Standortfreigabe fuer die Karte "Map User". Sie geht vor, solange sie an
+  /// ist; ohne sie gilt allein die bisherige Freigabe.
+  final MapUserLocation mapUser = MapUserLocation();
+  Timer? _mapUserTimer;
+  bool _mapUserSent = false;
+
+  void _publishMapUser() {
+    if (!mapUser.active) {
+      _mapUserTimer?.cancel();
+      _mapUserTimer = null;
+      if (!_mapUserSent) return;
+      _mapUserSent = false;
+      mqtt.setLocationCoordinates(
+        latitude: _latitude,
+        longitude: _longitude,
+        precise: preciseLocation,
+        enabled: shareLocation,
+      );
+      return;
+    }
+    _mapUserSent = true;
+    mqtt.setLocationCoordinates(
+      latitude: mapUser.latitude,
+      longitude: mapUser.longitude,
+      precise: mapUser.precise,
+      enabled: true,
+    );
+    // Wer spaeter dazukommt, soll den Standort auch bekommen
+    _mapUserTimer ??= Timer.periodic(
+      const Duration(seconds: 30),
+      (_) => _publishMapUser(),
     );
   }
 
@@ -1001,6 +1047,40 @@ class RadioController extends ChangeNotifier
     _applyAprs();
     _queueGateway();
     _changed();
+  }
+
+  // ---------- Netzwahl ----------
+  FunkNet get network => mqtt.network;
+
+  /// Schaltet zwischen CB 1 und CB 2 um. Rueckgabe: Hinweis fuer den Nutzer,
+  /// wenn es nicht geht, sonst null. Nach dem Programmstart gilt immer CB 1.
+  Future<String?> selectNetwork(FunkNet next) async {
+    if (next == mqtt.network) return null;
+    Cb2Server? server;
+    if (next == FunkNet.cb2) {
+      if (mqtt.state != LinkState.offline) await mqtt.cb2Config.settle();
+      server = await mqtt.cb2Config.current();
+      if (!server.complete) return mqtt.cb2Config.missingText;
+    }
+    _leaveNetwork();
+    await mqtt.switchNetwork(next, server: server, connect: power);
+    _changed();
+    return null;
+  }
+
+  /// Neue Serverdaten: wirken sofort, falls CB 2 gerade laeuft
+  Future<void> applyCb2Server(Cb2Server server) async {
+    if (mqtt.network != FunkNet.cb2) return;
+    _leaveNetwork();
+    await mqtt.switchNetwork(FunkNet.cb2, server: server, connect: power);
+  }
+
+  void _leaveNetwork() {
+    cancelDigitalTransmission();
+    if (transmitting) pttUp();
+    if (scanning) _stopScan();
+    audio.flush();
+    _resetSMeter();
   }
 
   void setChannel(int ch) {
@@ -1409,6 +1489,9 @@ class RadioController extends ChangeNotifier
     if (transmitting || _digitalTransmitActive) {
       throw StateError('Es läuft bereits eine Sendung');
     }
+    if (mqtt.network != FunkNet.cb1) {
+      throw StateError('SSTV und Packet gibt es nur im Netz CB 1');
+    }
     if (mqtt.state != LinkState.online) {
       throw StateError('Keine MQTT-Verbindung – Senden nicht möglich');
     }
@@ -1646,6 +1729,8 @@ class RadioController extends ChangeNotifier
     _saveTimer?.cancel();
     _locationTimer?.cancel();
     HardwareKeyboard.instance.removeHandler(_handleKey);
+    _mapUserTimer?.cancel();
+    mapUser.dispose();
     audio.dispose();
     _digitalSamples.close();
     mqtt.removeListener(notifyListeners);

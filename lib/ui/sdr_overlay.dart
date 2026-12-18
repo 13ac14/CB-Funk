@@ -173,9 +173,9 @@ class _SdrOverlayState extends State<SdrOverlay> {
         'Die Administrator-Abfrage wurde abgelehnt. Zadig braucht diese '
             'Rechte – bitte noch einmal starten und mit „Ja“ bestätigen.',
       ZadigLaunch.website =>
-        'Zadig wurde nicht im Programmordner gefunden. Die offizielle Seite '
-            'zadig.akeo.ie ist im Browser geöffnet: dort „Zadig 2.9“ '
-            'herunterladen und starten.',
+        'Die offizielle Zadig-Seite zadig.akeo.ie ist im Browser geöffnet: '
+            'dort „Zadig 2.9“ herunterladen, starten und die '
+            'Administrator-Abfrage mit „Ja“ bestätigen.',
       ZadigLaunch.failed =>
         'Zadig ließ sich nicht starten. Bitte von https://zadig.akeo.ie/ '
             'herunterladen und starten.',

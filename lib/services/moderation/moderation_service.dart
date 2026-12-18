@@ -392,6 +392,13 @@ class ModerationService extends ChangeNotifier {
   static Future<String> _encrypt(AdminKey key, String password) =>
       Isolate.run(() => key.encrypt(password));
 
+  /// Unterschrift fuer andere Admin-Nachrichten (Serverdaten fuer CB 2)
+  String signAsAdmin(Uint8List data) {
+    final key = _admin;
+    if (key == null) throw StateError('Admin-Bereich ist nicht freigeschaltet');
+    return key.sign(data);
+  }
+
   /// Sperrt die Station [sid]; [duration] null = dauerhaft
   void restrict(int sid, ModerationLevel level, {Duration? duration}) {
     if (level == ModerationLevel.none || sid == _ownSid) return;

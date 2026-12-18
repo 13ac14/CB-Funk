@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -11,6 +12,8 @@ import '../models/key_action.dart';
 import '../services/zello/zello_service.dart';
 import '../state/radio_controller.dart';
 import 'admin_panel.dart';
+import 'cb2_server_dialog.dart';
+import 'map_user_settings.dart';
 import 'theme.dart';
 
 const _amber = Color(0xFFFFB300);
@@ -807,7 +810,8 @@ class _SettingsDialogState extends State<_SettingsDialog> {
       if (Platform.isWindows)
         _sectionTile(
           _SettingsSection.location,
-          '$location · CB-APRS ${_onOff(r.aprsEnabled)}',
+          '$location · CB-APRS ${_onOff(r.aprsEnabled)} · '
+          'Map User ${_onOff(r.mapUser.share)}',
         ),
       _sectionTile(
         _SettingsSection.gateway,
@@ -830,6 +834,25 @@ class _SettingsDialogState extends State<_SettingsDialog> {
           builder: (context, _) => _sectionTile(
             _SettingsSection.admin,
             r.mqtt.moderation.isAdmin ? 'Freigeschaltet' : 'Nur für Admins',
+          ),
+        ),
+      if (Platform.isWindows)
+        ListenableBuilder(
+          listenable: r.mqtt.moderation,
+          builder: (context, _) => Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('cb2-server'),
+              onPressed: r.mqtt.moderation.isAdmin
+                  ? () => unawaited(showCb2ServerDialog(context, r))
+                  : null,
+              icon: const Icon(Icons.dns_outlined, size: 18),
+              label: Text(
+                r.mqtt.moderation.isAdmin
+                    ? 'CB-2-Serverdaten'
+                    : 'CB-2-Serverdaten (erst Admin-Bereich freischalten)',
+              ),
+            ),
           ),
         ),
       if (r.isAndroid)
@@ -972,6 +995,12 @@ class _SettingsDialogState extends State<_SettingsDialog> {
               'Ohne Freigabe werden keine Koordinaten übertragen. '
               'Die Live-Karte zeigt Stationen mit aktiver Standortfreigabe. '
               'Die aktuelle MQTT-Verbindung ist unverschlüsselt.',
+            ),
+            const SizedBox(height: 14),
+            _heading('Map User'),
+            MapUserSettings(
+              location: r.mapUser,
+              liveMapShared: r.shareLocation,
             ),
           ],
         ];
