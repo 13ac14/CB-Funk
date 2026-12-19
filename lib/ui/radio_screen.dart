@@ -951,6 +951,14 @@ class _RadioScreenState extends State<RadioScreen> {
     );
   }
 
+  /// PTT rot: eigenes Senden oder Gateway tastet das Funkgeraet
+  static bool _pttRed(RadioController r) =>
+      r.transmitting || r.gatewayActivity == GatewayActivity.netToRadio;
+
+  /// PTT bernstein: Gateway gibt Funk-Empfang ins Netz
+  static bool _pttAmber(RadioController r) =>
+      r.gatewayActivity == GatewayActivity.radioToNet;
+
   Widget _desktopPtt(RadioController r) => GestureDetector(
     behavior: HitTestBehavior.opaque,
     onTapDown: (_) => r.pttDown(),
@@ -959,7 +967,10 @@ class _RadioScreenState extends State<RadioScreen> {
     child: Platform.isWindows
         ? BakedPaint(
             bleed: 12,
-            painter: _PttPainter(transmitting: r.transmitting),
+            painter: _PttPainter(
+              transmitting: r.transmitting,
+              gateway: r.gatewayActivity,
+            ),
             child: SizedBox.expand(child: _desktopPttLabel(r)),
           )
         : AnimatedContainer(
@@ -970,8 +981,10 @@ class _RadioScreenState extends State<RadioScreen> {
               gradient: LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: r.transmitting
+                colors: _pttRed(r)
                     ? const [Color(0xFF8E2A2A), Color(0xFF5A1818)]
+                    : _pttAmber(r)
+                    ? const [Color(0xFFB8781E), Color(0xFF7A4A10)]
                     : const [Color(0xFFB8C0BE), Color(0xFF737D7B)],
               ),
               border: Border.all(color: const Color(0xFF202526), width: 3),
@@ -1002,7 +1015,11 @@ class _RadioScreenState extends State<RadioScreen> {
             : r.digitalTransmitActive
             ? 'DIGITALSENDUNG'
             : r.gatewayEnabled
-            ? 'GATEWAY'
+            ? switch (r.gatewayActivity) {
+                GatewayActivity.netToRadio => 'NETZ → FUNK',
+                GatewayActivity.radioToNet => 'FUNK → NETZ',
+                GatewayActivity.idle => 'GATEWAY',
+              }
             : 'GEDRÜCKT HALTEN',
         style: TextStyle(
           fontSize: 9,
@@ -1212,8 +1229,10 @@ class _RadioScreenState extends State<RadioScreen> {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: r.transmitting
+              colors: _pttRed(r)
                   ? const [Color(0xFF8E2A2A), Color(0xFF5A1818)]
+                  : _pttAmber(r)
+                  ? const [Color(0xFFB8781E), Color(0xFF7A4A10)]
                   : const [CbColors.metal, CbColors.metalDark],
             ),
             border: Border.all(color: Colors.black, width: 3),
@@ -1232,6 +1251,10 @@ class _RadioScreenState extends State<RadioScreen> {
               Text(
                 r.digitalTransmitActive
                     ? 'Digitalsignal wird übertragen'
+                    : r.gatewayActivity == GatewayActivity.netToRadio
+                    ? 'Gateway: Netz → Funk (Funkgerät sendet)'
+                    : r.gatewayActivity == GatewayActivity.radioToNet
+                    ? 'Gateway: Funk → Netz (Empfang wird weitergegeben)'
                     : r.gatewayEnabled
                     ? 'Gateway aktiv – gesendet wird am Funkgerät'
                     : 'gedrückt halten zum Sprechen',
@@ -1657,9 +1680,12 @@ class _SpectrumPainter extends CustomPainter {
 
 /// Metallrahmen der PTT-Taste mit Griffrillen unten
 class _PttPainter extends CustomPainter {
-  const _PttPainter({required this.transmitting});
+  const _PttPainter({required this.transmitting, required this.gateway});
 
   final bool transmitting;
+
+  /// Gateway-Betrieb: rot = Netz -> Funk, bernstein = Funk -> Netz
+  final GatewayActivity gateway;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1689,8 +1715,10 @@ class _PttPainter extends CustomPainter {
         ..shader = LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          colors: transmitting
+          colors: transmitting || gateway == GatewayActivity.netToRadio
               ? const [Color(0xFF9A2E2C), Color(0xFF6A1C1C), Color(0xFF4A1313)]
+              : gateway == GatewayActivity.radioToNet
+              ? const [Color(0xFFB8781E), Color(0xFF8A5512), Color(0xFF5E3A0C)]
               : const [Color(0xFF4A4E52), Color(0xFF383C3F), Color(0xFF2B2E31)],
         ).createShader(rect),
     );
@@ -1729,7 +1757,8 @@ class _PttPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_PttPainter oldDelegate) =>
-      oldDelegate.transmitting != transmitting;
+      oldDelegate.transmitting != transmitting ||
+      oldDelegate.gateway != gateway;
 }
 
 /// Lautsprecherschlitze: acht Reihen, zwei Spalten, mit Lochgitter

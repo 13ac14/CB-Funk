@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../audio/rx_equalizer.dart';
 import '../config/app_config.dart';
 import '../data/cb_channels.dart';
 import '../gateway/device_info.dart';
@@ -925,6 +926,35 @@ class _SettingsDialogState extends State<_SettingsDialog> {
             1,
             r.setVolume,
             r.saveSettings,
+          ),
+          _heading('Equalizer (Empfang)'),
+          _small(
+            'Klang dessen, was du hörst. Senden, Gateway, Papagei und '
+            'SSTV/Packet bleiben unverändert. 0 dB = neutral.',
+          ),
+          for (final (title, value, set) in [
+            ('Bässe', r.eqBass, (double v) => r.setEq(bass: v)),
+            ('Tiefen / Mitten', r.eqMid, (double v) => r.setEq(mid: v)),
+            ('Höhen', r.eqTreble, (double v) => r.setEq(treble: v)),
+          ])
+            _slider(
+              title,
+              '${value > 0 ? '+' : ''}${value.round()} dB',
+              value,
+              RxEqualizer.minDb,
+              RxEqualizer.maxDb,
+              set,
+              r.saveSettings,
+            ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton(
+              key: const ValueKey('eq-reset'),
+              onPressed: r.eqBass == 0 && r.eqMid == 0 && r.eqTreble == 0
+                  ? null
+                  : r.resetEq,
+              child: const Text('Neutral (alle 0 dB)'),
+            ),
           ),
         ];
 

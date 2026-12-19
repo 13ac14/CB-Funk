@@ -17,6 +17,7 @@ import '../services/mqtt_service.dart';
 import 'audio_packet.dart';
 import 'freq_shifter.dart';
 import 'mulaw.dart';
+import 'rx_equalizer.dart';
 
 /// Was die Audio-Engine vom Funkgeraet wissen muss (RadioController implementiert das).
 abstract class RadioAudioState {
@@ -950,6 +951,8 @@ class AudioEngine {
       }
     }
 
+    if (voiceValid) rxEq.process(voice);
+
     final playVoice = voiceValid && squelchOpen && modMatch;
 
     final tail = !hasTalker && _tailTicks > 0;
@@ -990,7 +993,13 @@ class AudioEngine {
     _feed(out);
   }
 
+  /// Equalizer fuer den Empfang (Setup > Audio), vom Controller gesetzt.
+  /// Wirkt nur auf die empfangene Sprache im Lautsprecher, nicht auf
+  /// Senden, Gateway, Papagei oder SSTV/Packet.
+  final RxEqualizer rxEq = RxEqualizer();
+
   void _resetAmFilter() {
+    rxEq.reset();
     _amLowpass = 0;
     _amHighpassInput = 0;
     _amHighpassOutput = 0;
@@ -1020,6 +1029,9 @@ class AudioEngine {
   /// Gateway tastet gerade das Funkgeraet (Netz -> Funk): ein SDR hoert dann
   /// die eigene Aussendung, das ist kein Empfang
   bool get gatewayKeyed => _gwRunning && _gwState != 0;
+
+  /// Gateway hoert gerade Funk und gibt ihn ins Netz (VOX offen)
+  bool get gatewayVoxOpen => _gwRunning && _voxOpen;
   final List<int> _gwPcm = <int>[];
   int? _gwOdd;
   final ListQueue<Float64List> _gwPre = ListQueue<Float64List>();

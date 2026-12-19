@@ -101,10 +101,10 @@ void main() {
       expect(find.text(_sections.first), findsOneWidget);
     }
     // Bestand des bisherigen Menues (Windows-Bereiche eingeschlossen), dazu
-    // Map User: 1 Haken und 2 Auswahlpunkte
+    // Map User: 1 Haken und 2 Auswahlpunkte, Equalizer: 3 Schieberegler
     expect(total, {
       'Switch': 11,
-      'Slider': 9,
+      'Slider': 9 + 3,
       'Checkbox': 1 + 1,
       'Radio': 17 + 2,
       'Anlernen': 19,

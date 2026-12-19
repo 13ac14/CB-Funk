@@ -11,6 +11,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import '../audio/audio_engine.dart';
 import '../audio/audio_packet.dart';
+import '../audio/rx_equalizer.dart';
 import '../config/app_config.dart';
 import '../data/cb_channels.dart';
 import '../gateway/ptt_driver.dart';
@@ -157,6 +158,11 @@ class RadioController extends ChangeNotifier
   double clarifier = 0.5; // 0.5 = Mitte
   @override
   double micSensitivity = 1.0;
+
+  /// Equalizer fuer den Empfang in dB (-12..+12, 0 = neutral)
+  double eqBass = 0;
+  double eqMid = 0;
+  double eqTreble = 0;
   double txLevel = 0.5;
 
   // Tasten / Funktionen
@@ -570,6 +576,10 @@ class RadioController extends ChangeNotifier
       'micSensitivity',
       micSensitivity,
     ).clamp(0.5, 2.0).toDouble();
+    eqBass = _readEq(p, 'eqBass');
+    eqMid = _readEq(p, 'eqMid');
+    eqTreble = _readEq(p, 'eqTreble');
+    _applyEq();
     echo = _readPreference<bool>(p, 'echo', false);
     noiseBlanker = _readPreference<bool>(p, 'nb', false);
     _finishLoadingSettings();
@@ -638,6 +648,9 @@ class RadioController extends ChangeNotifier
     'clarifier': clarifier,
     'txLevel': txLevel,
     'micSensitivity': micSensitivity,
+    'eqBass': eqBass,
+    'eqMid': eqMid,
+    'eqTreble': eqTreble,
     'echo': echo,
     'nb': noiseBlanker,
     'gwVox': gwVoxThreshold,
@@ -934,6 +947,38 @@ class RadioController extends ChangeNotifier
     micSensitivity = value.clamp(0.5, 2.0).toDouble();
     _saveSoon();
     _changed();
+  }
+
+  // ---------- Equalizer (nur Empfang) ----------
+  double _readEq(SharedPreferences p, String key) => _readPreference<double>(
+    p,
+    key,
+    0,
+  ).clamp(RxEqualizer.minDb, RxEqualizer.maxDb).roundToDouble();
+
+  void _applyEq() =>
+      audio.rxEq.setGains(bassDb: eqBass, midDb: eqMid, trebleDb: eqTreble);
+
+  /// Werte in dB, auf ganze dB gerundet; nicht genannte bleiben
+  void setEq({double? bass, double? mid, double? treble}) {
+    double c(double v) =>
+        v.clamp(RxEqualizer.minDb, RxEqualizer.maxDb).roundToDouble();
+    if (bass != null) eqBass = c(bass);
+    if (mid != null) eqMid = c(mid);
+    if (treble != null) eqTreble = c(treble);
+    _applyEq();
+    _saveSoon();
+    _changed();
+  }
+
+  void resetEq() => setEq(bass: 0, mid: 0, treble: 0);
+
+  /// Was das Gateway gerade tut (fuer die PTT-Anzeige)
+  GatewayActivity get gatewayActivity {
+    if (!gatewayEnabled) return GatewayActivity.idle;
+    if (audio.gatewayKeyed) return GatewayActivity.netToRadio;
+    if (audio.gatewayVoxOpen) return GatewayActivity.radioToNet;
+    return GatewayActivity.idle;
   }
 
   void setParrot(bool value) {
@@ -1741,4 +1786,16 @@ class RadioController extends ChangeNotifier
     AppLogger.close();
     super.dispose();
   }
+}
+
+/// Gateway-Zustand fuer die PTT-Anzeige
+enum GatewayActivity {
+  /// Gateway bereit, nichts los
+  idle,
+
+  /// Netz -> Funk: das Funkgeraet wird getastet (rot)
+  netToRadio,
+
+  /// Funk -> Netz: Funk wird empfangen und ins Netz gegeben (bernstein)
+  radioToNet,
 }
