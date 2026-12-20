@@ -3,7 +3,8 @@ name: Build CB-Funk
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    # ci/**: Aenderungen am Build erst auf einem Nebenzweig ausprobieren
+    branches: [main, 'ci/**']
 
 jobs:
   android:
@@ -13,8 +14,9 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: 17 }
       - uses: subosito/flutter-action@v2
-        # Feste Version = gleicher Stand wie beim lokalen Bauen
-        with: { channel: stable, flutter-version: 3.41.1 }
+        # Feste Version = gleicher Stand wie beim lokalen Bauen (pubspec.lock
+        # verlangt mindestens Flutter 3.44; mit 3.41.1 scheiterte "pub get")
+        with: { channel: stable, flutter-version: 3.50.0 }
       # Der Ordner android/ ist vollstaendig im Projekt (Manifest, MainActivity mit
       # USB-HID und Hintergrund-Ton, Icons). Er wird unveraendert gebaut - frueher
       # hat dieser Schritt die MainActivity durch eine veraltete Kopie ersetzt.
@@ -34,9 +36,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
-        # Feste Version = gleicher Stand wie beim lokalen Bauen
-        with: { channel: stable, flutter-version: 3.41.1 }
-      - run: flutter create --platforms=android,windows --project-name cb_funk --org de.cbfunk .
+        # Feste Version = gleicher Stand wie beim lokalen Bauen (pubspec.lock
+        # verlangt mindestens Flutter 3.44; mit 3.41.1 scheiterte "pub get")
+        with: { channel: stable, flutter-version: 3.50.0 }
       # Fenstername/-groesse stehen fest in windows/runner (main.cpp, Runner.rc)
       - name: Icon setzen
         shell: pwsh
