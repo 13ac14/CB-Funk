@@ -64,6 +64,12 @@ android {
                 else signingConfigs.getByName("debug")
         }
     }
+
+    // Der Lint-Lauf beim Release-Bau stuerzt mit AGP 9.3 in image_picker_android
+    // ab (Fehler im Lint selbst, nicht im Code). Fuer das APK nicht noetig.
+    lint {
+        checkReleaseBuilds = false
+    }
 }
 
 kotlin {

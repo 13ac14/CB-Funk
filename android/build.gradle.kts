@@ -40,6 +40,14 @@ subprojects {
     }
 }
 
+// Absicherung zu lint.checkReleaseBuilds in app/build.gradle.kts: Lint-Absturz
+// (AGP 9.3) in Plugin-Modulen darf den Release-Bau nicht abbrechen.
+subprojects {
+    tasks.matching { it.name.startsWith("lintVital") }.configureEach {
+        enabled = false
+    }
+}
+
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
