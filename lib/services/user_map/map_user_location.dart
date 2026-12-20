@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../platform/app_platform.dart';
 import '../app_logger.dart';
 
 /// Eigener Standort fuer "Map User": Freigabe, Genauigkeit und Koordinaten
@@ -108,7 +109,7 @@ class MapUserLocation extends ChangeNotifier {
     return null;
   }
 
-  /// Fragt Windows nach dem Standort
+  /// Fragt das System (Windows bzw. Android) nach dem Standort
   Future<void> fetch() async {
     if (busy) return;
     busy = true;
@@ -123,20 +124,24 @@ class MapUserLocation extends ChangeNotifier {
           ? '${(accuracy / 1000).round()} km'
           : '${accuracy.round()} m';
       message = accuracy > 0
-          ? 'Standort übernommen (laut Windows auf etwa $radius genau)'
+          ? 'Standort übernommen (laut ${AppPlatform.systemName} auf etwa '
+                '$radius genau)'
           : 'Standort übernommen';
       await _save();
     } on LocationServiceDisabledException {
       message =
-          'Die Windows-Standortdienste sind aus. Bitte Koordinaten eintragen.';
+          'Die ${AppPlatform.systemName}-Standortdienste sind aus. Bitte '
+          'Koordinaten eintragen.';
     } on PermissionDeniedException {
       message =
-          'Windows erlaubt den Standortzugriff nicht. Bitte Koordinaten '
+          '${AppPlatform.systemName} erlaubt den Standortzugriff nicht. Bitte '
+          'Koordinaten '
           'eintragen.';
     } catch (e) {
       AppLogger.warn('MAPUSER', 'Standort nicht ermittelt', e.runtimeType);
       message =
-          'Windows konnte keinen Standort ermitteln. Bitte Koordinaten '
+          '${AppPlatform.systemName} konnte keinen Standort ermitteln. Bitte '
+          'Koordinaten '
           'eintragen.';
     } finally {
       busy = false;

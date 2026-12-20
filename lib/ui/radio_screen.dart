@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../platform/app_platform.dart';
 import '../platform/desktop_window.dart';
 import '../models/enums.dart';
 import '../services/mqtt_service.dart';
@@ -70,6 +71,15 @@ class _RadioScreenState extends State<RadioScreen> {
       _sdrService = sdr;
       radio.externalCarrier = sdr.carrierOn;
       radio.externalSMeter = sdr.sMeterLevel;
+    } else if (AppPlatform.android) {
+      // Android: alles wie unter Windows, nur ohne SDR
+      final radio = context.read<RadioController>();
+      _sstvService = SstvService(radio);
+      _packetRadioService = PacketRadioService(radio);
+      _packetTelnet = PacketTelnetService(defaultCallSign: () => radio.callSign)
+        ..load();
+      _meshService = MeshService()..load();
+      _userMap = UserMapService(radio.mqtt);
     }
   }
 
@@ -110,7 +120,12 @@ class _RadioScreenState extends State<RadioScreen> {
   @override
   Widget build(BuildContext context) {
     final r = context.watch<RadioController>();
-    if (Platform.isWindows && _showMap) {
+    final page = _page(context, r);
+    return AppPlatform.android ? _androidBackHandler(page) : page;
+  }
+
+  Widget _page(BuildContext context, RadioController r) {
+    if (AppPlatform.fullFeatures && _showMap) {
       return LiveMapScreen(onBack: () => setState(() => _showMap = false));
     }
     if (_userMap != null && _showUserMap) {
@@ -142,6 +157,9 @@ class _RadioScreenState extends State<RadioScreen> {
                 child: SizedBox.expand(
                   child: LayoutBuilder(
                     builder: (context, constraints) {
+                      if (AppPlatform.android) {
+                        return _androidPortrait(context, r, constraints);
+                      }
                       final contentWidth = constraints.maxWidth;
                       if (Platform.isWindows ||
                           (contentWidth >= 800 &&
@@ -196,7 +214,7 @@ class _RadioScreenState extends State<RadioScreen> {
                 ),
               ),
             ),
-            if (Platform.isWindows &&
+            if (AppPlatform.fullFeatures &&
                 _digitalOverlay != null &&
                 _sstvService != null &&
                 _packetRadioService != null)
@@ -208,7 +226,7 @@ class _RadioScreenState extends State<RadioScreen> {
                 telnet: _packetTelnet,
                 onClose: _closeDigital,
               ),
-            if (Platform.isWindows && _meshOpen && _meshService != null)
+            if (AppPlatform.fullFeatures && _meshOpen && _meshService != null)
               MeshtasticOverlay(
                 service: _meshService!,
                 onClose: () => setState(() => _meshOpen = false),
@@ -224,6 +242,383 @@ class _RadioScreenState extends State<RadioScreen> {
       ),
     );
   }
+
+  // ======================================================================
+  // Android: Hochformat fuer Smartphones und kompakte POC-Funkgeraete.
+  // Oben Netz/Power, in der Mitte (scrollbar) Display, Regler, Tasten und
+  // Status, unten immer sichtbar die PTT-Taste. Windows ist davon unberuehrt.
+  // ======================================================================
+
+  /// Zurueck-Taste: schliesst erst Karte bzw. Fenster, dann erst die App
+  Widget _androidBackHandler(Widget page) {
+    final open =
+        _showMap || _showUserMap || _digitalOverlay != null || _meshOpen;
+    return PopScope(
+      canPop: !open,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (_showMap) {
+          setState(() => _showMap = false);
+        } else if (_showUserMap) {
+          setState(() => _showUserMap = false);
+        } else if (_digitalOverlay != null) {
+          _closeDigital();
+        } else if (_meshOpen) {
+          setState(() => _meshOpen = false);
+        }
+      },
+      child: page,
+    );
+  }
+
+  Widget _androidPortrait(
+    BuildContext context,
+    RadioController r,
+    BoxConstraints c,
+  ) {
+    final width = math.min(c.maxWidth, 560.0);
+    // POC-Funkgeraete: kleines Display (z. B. 240 x 320) oder wenig Hoehe
+    final compact = width < 340 || c.maxHeight < 600;
+    final pad = compact ? 5.0 : 10.0;
+    final gap = compact ? 6.0 : 10.0;
+    final keyHeight = compact ? 34.0 : 44.0;
+    // Grosse PTT-Taste; auf hohen Displays fuellt sie den freien Platz
+    final pttHeight = (c.maxHeight * 0.21)
+        .clamp(compact ? 52.0 : 76.0, 200.0)
+        .toDouble();
+    // Unter 380 px Breite wird die Reglerreihe verkleinert (Beschriftungen
+    // wie "CLARIFIER" sind breiter als der Regler selbst)
+    final knobSize = ((width - 2 * pad - 80) / 4).clamp(72.0, 96.0).toDouble();
+    return Center(
+      child: SizedBox(
+        key: const ValueKey('android-layout'),
+        width: width,
+        child: Column(
+          children: [
+            Padding(
+              padding: EdgeInsets.fromLTRB(pad, compact ? 2 : 6, pad, gap),
+              child: _androidTopBar(r, compact),
+            ),
+            Expanded(
+              child: SingleChildScrollView(
+                key: const ValueKey('android-scroll'),
+                padding: EdgeInsets.symmetric(horizontal: pad),
+                child: Column(
+                  children: [
+                    _androidFit(320, LcdDisplay(radio: r)),
+                    SizedBox(height: gap),
+                    _androidFit(380, _knobs(r, knobSize)),
+                    SizedBox(height: gap),
+                    _androidKeys(context, r, keyHeight, compact),
+                    _androidStatus(r, compact),
+                    SizedBox(height: gap),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(pad, gap, pad, pad),
+              child: SizedBox(
+                height: pttHeight,
+                child: _androidPtt(r, compact),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Schmaler als [minWidth]: verkleinern statt abschneiden
+  Widget _androidFit(double minWidth, Widget child) => LayoutBuilder(
+    builder: (context, c) => c.maxWidth >= minWidth
+        ? child
+        : FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.topCenter,
+            child: SizedBox(width: minWidth, child: child),
+          ),
+  );
+
+  Widget _androidTopBar(RadioController r, bool compact) {
+    final powerColor = r.power ? CbColors.accentRed : CbColors.textDim;
+    Widget net(String label, FunkNet n) => SizedBox(
+      width: compact ? 52 : 68,
+      child: RadioKey(
+        key: ValueKey('android-net-${n.name}'),
+        label: label,
+        active: r.network == n,
+        onTap: () => unawaited(_selectNetwork(r, n)),
+        height: compact ? 32 : 40,
+        fontSize: compact ? 12 : 14,
+      ),
+    );
+    return Row(
+      children: [
+        IconButton(
+          key: const ValueKey('android-power'),
+          tooltip: 'Power',
+          onPressed: r.togglePower,
+          iconSize: compact ? 22 : 30,
+          icon: Icon(Icons.power_settings_new, color: powerColor),
+          style: IconButton.styleFrom(
+            side: BorderSide(color: powerColor, width: 2),
+            minimumSize: Size.square(compact ? 34 : 46),
+            padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ),
+        SizedBox(width: compact ? 6 : 10),
+        Expanded(
+          child: Text(
+            'CB-FUNK',
+            maxLines: 1,
+            overflow: TextOverflow.clip,
+            softWrap: false,
+            style: TextStyle(
+              fontSize: compact ? 15 : 22,
+              fontWeight: FontWeight.w800,
+              letterSpacing: compact ? 1 : 2,
+              color: CbColors.silverDark,
+            ),
+          ),
+        ),
+        net('CB 1', FunkNet.cb1),
+        SizedBox(width: compact ? 4 : 8),
+        net('CB 2', FunkNet.cb2),
+      ],
+    );
+  }
+
+  Widget _androidKeys(
+    BuildContext context,
+    RadioController r,
+    double height,
+    bool compact,
+  ) {
+    final fontSize = compact ? 11.0 : 13.0;
+    final space = compact ? 5.0 : 8.0;
+    Widget key(
+      String id,
+      String label,
+      VoidCallback onTap, {
+      bool active = false,
+      Color? color,
+    }) => RadioKey(
+      key: ValueKey('android-key-$id'),
+      label: label,
+      onTap: onTap,
+      active: active,
+      textColor: color,
+      height: height,
+      fontSize: fontSize,
+    );
+
+    Widget row(List<Widget> keys) => Padding(
+      padding: EdgeInsets.only(bottom: space),
+      child: Row(
+        children: [
+          for (var i = 0; i < keys.length; i++) ...[
+            if (i > 0) SizedBox(width: space),
+            Expanded(child: keys[i]),
+          ],
+        ],
+      ),
+    );
+
+    final telnet = _packetTelnet;
+    Widget packetKey() {
+      Widget build({bool unread = false}) => key(
+        'pkt',
+        unread ? 'PKT 24 ✉' : 'PKT 24',
+        () => _openDigital(r, DigitalOverlayMode.packet),
+        active: _digitalOverlay == DigitalOverlayMode.packet,
+        color: unread ? const Color(0xFFFFC666) : null,
+      );
+      if (telnet == null) return build();
+      // Hinweis auf ungelesene private Telnet-Nachrichten (TALK)
+      return ListenableBuilder(
+        listenable: telnet,
+        builder: (context, _) => build(unread: telnet.unreadTalk > 0),
+      );
+    }
+
+    return Column(
+      children: [
+        row([
+          key('ch-down', 'CH ▼', r.channelDown),
+          key('ch-up', 'CH ▲', r.channelUp),
+          key('mode', 'MODE', r.cycleModulation),
+          key('scan', 'SCAN', r.toggleScan, active: r.scanning),
+        ]),
+        row([
+          key('ch9', 'CH 9', r.channel9, color: CbColors.accentRed),
+          key('ch19', 'CH 19', r.channel19),
+          key('nb', 'NB/ANL', r.toggleNb, active: r.noiseBlanker),
+          key('echo', 'ECHO', r.toggleEcho, active: r.echo),
+        ]),
+        row([
+          key(
+            'beep',
+            r.beepMode == 0 ? 'BEEP' : 'BEEP ${r.beepMode}',
+            r.cycleBeep,
+            active: r.beep,
+          ),
+          key('parrot', 'PAPAGEI', r.toggleParrot, active: r.parrot),
+          key('setup', 'SETUP', () => showSettings(context)),
+          key('aprs', 'APRS', () => setState(() => _showMap = true)),
+        ]),
+        row([
+          key(
+            'sstv',
+            'SSTV 25',
+            () => _openDigital(r, DigitalOverlayMode.sstv),
+            active: _digitalOverlay == DigitalOverlayMode.sstv,
+          ),
+          packetKey(),
+          key(
+            'mesh',
+            'MESH',
+            () => setState(() => _meshOpen = !_meshOpen),
+            active: _meshOpen,
+          ),
+          key(
+            'map-user',
+            'MAP USER',
+            () => setState(() => _showUserMap = true),
+          ),
+        ]),
+      ],
+    );
+  }
+
+  Widget _androidStatus(RadioController r, bool compact) {
+    final online = r.mqtt.state == LinkState.online;
+    final net = r.network == FunkNet.cb2 ? 'CB 2' : 'CB 1';
+    final head = !r.power
+        ? 'Aus'
+        : online
+        ? (r.scanning && !r.audio.rxActive
+              ? '$net · Suchlauf läuft …'
+              : '$net online · ${r.stationsOnChannel} Station(en) auf '
+                    'Kanal ${r.channel}')
+        : r.mqtt.state == LinkState.connecting
+        ? '$net: verbinde …'
+        : '$net offline';
+    return Container(
+      key: const ValueKey('android-status'),
+      width: double.infinity,
+      padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 5 : 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF1E2024),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.circle,
+                size: compact ? 8 : 10,
+                color: online ? CbColors.online : CbColors.textDim,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  head,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: compact ? 11 : 13,
+                    color: CbColors.text,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 3),
+          ValueListenableBuilder<double>(
+            valueListenable: r.sMeterListenable,
+            builder: (context, _, _) => Text(
+              r.statusDetail,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: compact ? 10 : 12,
+                color: CbColors.textDim,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Unterzeile der PTT-Taste (wie am PC: Sperre, Digital, Gateway)
+  static String _androidPttHint(RadioController r) {
+    if (!r.mqtt.moderation.mayTransmit && !r.parrot) return 'gesperrt';
+    if (r.digitalTransmitActive) return 'Digitalsignal wird übertragen';
+    return switch (r.gatewayActivity) {
+      GatewayActivity.netToRadio => 'Gateway: Netz → Funk',
+      GatewayActivity.radioToNet => 'Gateway: Funk → Netz',
+      GatewayActivity.idle =>
+        r.gatewayEnabled
+            ? 'Gateway aktiv – gesendet wird am Funkgerät'
+            : 'gedrückt halten zum Sprechen',
+    };
+  }
+
+  Widget _androidPtt(RadioController r, bool compact) => GestureDetector(
+    key: const ValueKey('android-ptt'),
+    behavior: HitTestBehavior.opaque,
+    onTapDown: (_) => r.pttDown(),
+    onTapUp: (_) => r.pttUp(),
+    onTapCancel: r.pttUp,
+    child: AnimatedContainer(
+      duration: const Duration(milliseconds: 80),
+      width: double.infinity,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(compact ? 16 : 28),
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: _pttRed(r)
+              ? const [Color(0xFF8E2A2A), Color(0xFF5A1818)]
+              : _pttAmber(r)
+              ? const [Color(0xFFB8781E), Color(0xFF7A4A10)]
+              : const [CbColors.metal, CbColors.metalDark],
+        ),
+        border: Border.all(color: Colors.black, width: compact ? 2 : 3),
+      ),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Padding(
+          padding: const EdgeInsets.all(6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'PTT',
+                style: TextStyle(
+                  fontSize: compact ? 28 : 40,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 4,
+                ),
+              ),
+              Text(
+                _androidPttHint(r),
+                style: TextStyle(
+                  fontSize: compact ? 10 : 13,
+                  color: CbColors.textDim,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 
   Widget _landscape(
     BuildContext context,

@@ -6,6 +6,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../platform/app_platform.dart';
+
 /// Rahmen fuer die schwebenden Fenster (SSTV, Packet, Mesh) ueber dem
 /// Funkgeraet: Titelleiste zum Verschieben, Schliessen-Knopf und - nur am PC
 /// in Desktop-Ansicht - Groesse aendern (Rand/Ecke ziehen, Umschalter
@@ -215,11 +217,20 @@ class _OverlayWindowState extends State<OverlayWindow> {
               onMoveEnd: saveNow,
               onToggle: () => _toggleSize(rect, canvas),
             ),
-            Expanded(child: widget.child),
+            Expanded(
+              child: AppPlatform.android
+                  ? _AndroidMinSize(child: widget.child)
+                  : widget.child,
+            ),
           ],
         ),
       ),
     );
+
+    // Android: Fenster fuellen den ganzen Bildschirm (Hochformat)
+    if (AppPlatform.android) {
+      return Positioned.fill(child: SafeArea(child: frame));
+    }
 
     return Positioned(
       left: rect.left,
@@ -391,4 +402,36 @@ class _GripPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+/// Android: Die Fenster sind fuer PC-Breite gestaltet. Auf schmalen oder
+/// niedrigen Bildschirmen (Hochformat, POC-Funkgeraete) wird der Inhalt in
+/// Mindestgroesse gezeichnet und laesst sich verschieben statt abgeschnitten
+/// zu werden.
+class _AndroidMinSize extends StatelessWidget {
+  const _AndroidMinSize({required this.child});
+
+  static const double minWidth = 680;
+  static const double minHeight = 440;
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, c) {
+      final width = math.max(c.maxWidth, minWidth);
+      final height = math.max(c.maxHeight, minHeight);
+      Widget content = SizedBox(width: width, height: height, child: child);
+      if (height > c.maxHeight) {
+        content = SingleChildScrollView(child: content);
+      }
+      if (width > c.maxWidth) {
+        content = SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SizedBox(height: c.maxHeight, child: content),
+        );
+      }
+      return content;
+    },
+  );
 }

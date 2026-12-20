@@ -4,7 +4,9 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
 
+import '../platform/app_platform.dart';
 import '../services/external_audio_port.dart';
 import '../services/packet_radio_service.dart';
 import '../services/packet_telnet_service.dart';
@@ -71,20 +73,34 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
     );
   }
 
-  Future<File?> _showSstvImagePicker(BuildContext context) => showDialog<File>(
-    context: context,
-    builder: (_) => const SstvImagePickerDialog(),
-  );
+  Future<File?> _showSstvImagePicker(BuildContext context) =>
+      AppPlatform.android
+      ? _androidImage(ImageSource.gallery)
+      : showDialog<File>(
+          context: context,
+          builder: (_) => const SstvImagePickerDialog(),
+        );
+
+  /// Android: Bildauswahl bzw. Kamera-App des Systems (ohne eigene Rechte)
+  Future<File?> _androidImage(ImageSource source) async {
+    final picked = await ImagePickerPlatform.instance.getImageFromSource(
+      source: source,
+      options: const ImagePickerOptions(maxWidth: 1600, maxHeight: 1600),
+    );
+    return picked == null ? null : File(picked.path);
+  }
 
   /// Foto ueber eine Kamera; zugeschnitten auf das Seitenverhaeltnis des
   /// gewaehlten SSTV-Modus (320 x 256 bzw. 320 x 240).
   Future<File?> _showSstvCamera(BuildContext context, SstvMode mode) =>
-      showDialog<File>(
-        context: context,
-        barrierDismissible: false,
-        builder: (_) =>
-            SstvCameraDialog(aspect: 320 / SstvModem.imageHeight(mode)),
-      );
+      AppPlatform.android
+      ? _androidImage(ImageSource.camera)
+      : showDialog<File>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) =>
+              SstvCameraDialog(aspect: 320 / SstvModem.imageHeight(mode)),
+        );
 
   Widget _sstvContent() => AnimatedBuilder(
     animation: widget.sstv,
@@ -656,71 +672,77 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
     ExternalAudioPort port, {
     required bool rxOn,
     required VoidCallback onRx,
-  }) => ListenableBuilder(
-    listenable: port,
-    builder: (context, _) => Row(
-      children: [
-        const Text(
-          'AUDIO',
-          style: TextStyle(
-            color: Color(0xFFE9C99C),
-            fontWeight: FontWeight.w800,
-            fontSize: 9,
+  }) => !port.available
+      // Android: keine Soundkarten-Anbindung, nur Empfang/Senden ueber das Netz
+      ? const SizedBox.shrink()
+      : ListenableBuilder(
+          listenable: port,
+          builder: (context, _) => Row(
+            children: [
+              const Text(
+                'AUDIO',
+                style: TextStyle(
+                  color: Color(0xFFE9C99C),
+                  fontWeight: FontWeight.w800,
+                  fontSize: 9,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _deviceDropdown(
+                  label: 'RX-Eingang',
+                  value: port.inputName,
+                  devices: [for (final d in port.inputs) d.name],
+                  onChanged: port.setInput,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: _deviceDropdown(
+                  label: 'TX-Ausgang',
+                  value: port.outputName,
+                  devices: [for (final d in port.outputs) d.name],
+                  onChanged: port.setOutput,
+                ),
+              ),
+              IconButton(
+                tooltip: 'Geräteliste neu laden',
+                onPressed: port.refreshDevices,
+                icon: const Icon(Icons.refresh, size: 16),
+                color: const Color(0xFFFFD89B),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 26,
+                  height: 26,
+                ),
+              ),
+              const SizedBox(width: 2),
+              Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _smallButton(
+                    rxOn ? 'RX AN' : 'RX',
+                    active: rxOn,
+                    onPressed: port.inputName.isEmpty && !rxOn ? null : onRx,
+                  ),
+                  SizedBox(
+                    width: 46,
+                    height: 3,
+                    child: rxOn
+                        ? LinearProgressIndicator(
+                            value: port.rxLevel.clamp(0.0, 1.0),
+                            backgroundColor: const Color(0xFF47301E),
+                            color: port.rxLevel > 0.9
+                                ? const Color(0xFFFF8C78)
+                                : const Color(0xFFFFC666),
+                          )
+                        : null,
+                  ),
+                ],
+              ),
+            ],
           ),
-        ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: _deviceDropdown(
-            label: 'RX-Eingang',
-            value: port.inputName,
-            devices: [for (final d in port.inputs) d.name],
-            onChanged: port.setInput,
-          ),
-        ),
-        const SizedBox(width: 6),
-        Expanded(
-          child: _deviceDropdown(
-            label: 'TX-Ausgang',
-            value: port.outputName,
-            devices: [for (final d in port.outputs) d.name],
-            onChanged: port.setOutput,
-          ),
-        ),
-        IconButton(
-          tooltip: 'Geräteliste neu laden',
-          onPressed: port.refreshDevices,
-          icon: const Icon(Icons.refresh, size: 16),
-          color: const Color(0xFFFFD89B),
-          padding: EdgeInsets.zero,
-          constraints: const BoxConstraints.tightFor(width: 26, height: 26),
-        ),
-        const SizedBox(width: 2),
-        Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            _smallButton(
-              rxOn ? 'RX AN' : 'RX',
-              active: rxOn,
-              onPressed: port.inputName.isEmpty && !rxOn ? null : onRx,
-            ),
-            SizedBox(
-              width: 46,
-              height: 3,
-              child: rxOn
-                  ? LinearProgressIndicator(
-                      value: port.rxLevel.clamp(0.0, 1.0),
-                      backgroundColor: const Color(0xFF47301E),
-                      color: port.rxLevel > 0.9
-                          ? const Color(0xFFFF8C78)
-                          : const Color(0xFFFFC666),
-                    )
-                  : null,
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
+        );
 
   Widget _deviceDropdown({
     required String label,

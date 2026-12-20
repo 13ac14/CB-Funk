@@ -10,6 +10,7 @@ import '../gateway/device_info.dart';
 import '../gateway/gateway_devices.dart';
 import '../models/enums.dart';
 import '../models/key_action.dart';
+import '../platform/app_platform.dart';
 import '../services/zello/zello_service.dart';
 import '../state/radio_controller.dart';
 import 'admin_panel.dart';
@@ -808,7 +809,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
         'Roger-Beep: ${_rogerBeepModes[r.beepMode.clamp(0, _rogerBeepModes.length - 1)]}'
         ' · ${extras.isEmpty ? 'keine Zusatzfunktion aktiv' : 'aktiv: ${extras.join(', ')}'}',
       ),
-      if (Platform.isWindows)
+      if (AppPlatform.fullFeatures)
         _sectionTile(
           _SettingsSection.location,
           '$location · CB-APRS ${_onOff(r.aprsEnabled)} · '
@@ -999,7 +1000,7 @@ class _SettingsDialogState extends State<_SettingsDialog> {
       // ---- Kasten 4: Live-Karte, Standort & CB-APRS (Windows) ----
       case _SettingsSection.location:
         return [
-          if (Platform.isWindows) ...[
+          if (AppPlatform.fullFeatures) ...[
             _heading('Live-Karte & Standort'),
             _switchRow(
               'Standort freigeben',

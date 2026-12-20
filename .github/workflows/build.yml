@@ -24,12 +24,39 @@ jobs:
       - name: Tests (blockieren den Build nicht)
         run: flutter test
         continue-on-error: true
-      - run: flutter build apk --release
-      - run: cp build/app/outputs/flutter-apk/app-release.apk CB-Funk.apk
+      # Fester Release-Schluessel und CB-2-Schluessel nur, wenn sie als
+      # GitHub-Secrets hinterlegt sind (Settings > Secrets and variables >
+      # Actions). Ohne sie: Debug-Signatur, CB 2 ohne Serverdaten.
+      - name: Schluessel aus GitHub-Secrets (falls hinterlegt)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CB2_KEY: ${{ secrets.CB2_KEY }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > android/release.jks
+            printf 'storeFile=release.jks\nstorePassword=%s\nkeyAlias=cbfunk\nkeyPassword=%s\n' \
+              "$ANDROID_KEYSTORE_PASSWORD" "$ANDROID_KEYSTORE_PASSWORD" > android/key.properties
+            echo "APK: fester Release-Schluessel"
+          else
+            echo "APK: Debug-Schluessel (kein Release-Schluessel hinterlegt)"
+          fi
+          if [ -n "$CB2_KEY" ]; then
+            printf '{"CB2_KEY":"%s"}' "$CB2_KEY" > cb2_key.json
+          else
+            echo '{}' > cb2_key.json
+            echo "Ohne CB2_KEY: CB 2 kann die Serverdaten nicht lesen"
+          fi
+      - run: flutter build apk --release --dart-define-from-file=cb2_key.json
+      - name: APK mit Versionsnummer benennen
+        run: |
+          v=$(sed -n 's/^version: *\([0-9.]*\).*/\1/p' pubspec.yaml)
+          cp build/app/outputs/flutter-apk/app-release.apk "CB-Funk-$v.apk"
+          ls -l CB-Funk-*.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: CB-Funk-apk
-          path: CB-Funk.apk
+          name: CB-Funk-Android-APK
+          path: CB-Funk-*.apk
 
   windows:
     runs-on: windows-latest

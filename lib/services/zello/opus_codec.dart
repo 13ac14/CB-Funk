@@ -1,4 +1,5 @@
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -70,7 +71,8 @@ class OpusLibrary {
           >('opus_decoder_destroy');
 
   /// Pfad der DLL (Tests koennen einen absoluten Pfad setzen)
-  static String path = 'opus.dll';
+  /// Android: libopus.so liefert flutter_soloud mit
+  static String path = Platform.isAndroid ? 'libopus.so' : 'opus.dll';
   static OpusLibrary? _instance;
 
   /// Laedt die Bibliothek; wirft, wenn opus.dll fehlt.

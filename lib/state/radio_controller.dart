@@ -17,6 +17,7 @@ import '../data/cb_channels.dart';
 import '../gateway/ptt_driver.dart';
 import '../models/enums.dart';
 import '../models/key_action.dart';
+import '../platform/app_platform.dart';
 import '../services/app_logger.dart';
 import '../services/aprs/aprs_service.dart';
 import '../services/zello/radio_zello_link.dart';
@@ -461,7 +462,7 @@ class RadioController extends ChangeNotifier
   Future<void> loadSettings() async {
     unawaited(mqtt.moderation.load());
     unawaited(mqtt.cb2Config.load());
-    if (Platform.isWindows) {
+    if (AppPlatform.fullFeatures) {
       mapUser.addListener(_publishMapUser);
       unawaited(mapUser.load());
     }
@@ -499,10 +500,12 @@ class RadioController extends ChangeNotifier
     aprs.setCallSign(callSign);
     realisticRange = _readPreference<bool>(p, 'realisticRange', false);
     shareLocation =
-        Platform.isWindows && _readPreference<bool>(p, 'shareLocation', false);
+        AppPlatform.fullFeatures &&
+        _readPreference<bool>(p, 'shareLocation', false);
     preciseLocation = _readPreference<bool>(p, 'preciseLocation', false);
     aprsEnabled =
-        Platform.isWindows && _readPreference<bool>(p, 'aprsEnabled', false);
+        AppPlatform.fullFeatures &&
+        _readPreference<bool>(p, 'aprsEnabled', false);
     gwVoxThreshold = _readPreference<double>(
       p,
       'gwVox',
@@ -637,9 +640,9 @@ class RadioController extends ChangeNotifier
     'parrot': parrot,
     'callSign': callSign,
     'realisticRange': realisticRange,
-    if (Platform.isWindows) 'shareLocation': shareLocation,
-    if (Platform.isWindows) 'preciseLocation': preciseLocation,
-    if (Platform.isWindows) 'aprsEnabled': aprsEnabled,
+    if (AppPlatform.fullFeatures) 'shareLocation': shareLocation,
+    if (AppPlatform.fullFeatures) 'preciseLocation': preciseLocation,
+    if (AppPlatform.fullFeatures) 'aprsEnabled': aprsEnabled,
     'channel': channel,
     'mod': modulation.index,
     'volume': volume,
@@ -720,7 +723,7 @@ class RadioController extends ChangeNotifier
   }
 
   void setShareLocation(bool value) {
-    if (!Platform.isWindows || shareLocation == value) return;
+    if (!AppPlatform.fullFeatures || shareLocation == value) return;
     shareLocation = value;
     _save();
     if (shareLocation) {
@@ -743,7 +746,7 @@ class RadioController extends ChangeNotifier
   }
 
   void setPreciseLocation(bool value) {
-    if (!Platform.isWindows || preciseLocation == value) return;
+    if (!AppPlatform.fullFeatures || preciseLocation == value) return;
     preciseLocation = value;
     _save();
     if (shareLocation) {
@@ -784,8 +787,9 @@ class RadioController extends ChangeNotifier
         _latitude = null;
         _longitude = null;
         locationStatus = permission == LocationPermission.deniedForever
-            ? 'Standortzugriff in den Windows-Einstellungen dauerhaft verweigert'
-            : 'Windows-Standortzugriff nicht erteilt';
+            ? 'Standortzugriff in den ${AppPlatform.systemName}-Einstellungen '
+                  'dauerhaft verweigert'
+            : '${AppPlatform.systemName}-Standortzugriff nicht erteilt';
         _shareLocationCoordinates(
           latitude: null,
           longitude: null,
@@ -816,7 +820,8 @@ class RadioController extends ChangeNotifier
         'LOCATION',
         'Windows-Standortdienste sind deaktiviert: $e',
       );
-      locationStatus = 'Windows-Standortdienste sind deaktiviert';
+      locationStatus =
+          '${AppPlatform.systemName}-Standortdienste sind deaktiviert';
       _shareLocationCoordinates(
         latitude: null,
         longitude: null,
@@ -906,7 +911,7 @@ class RadioController extends ChangeNotifier
 
   /// APRS-Haken in den Standort-Einstellungen (nur Windows)
   void setAprsEnabled(bool value) {
-    if (!Platform.isWindows || aprsEnabled == value) return;
+    if (!AppPlatform.fullFeatures || aprsEnabled == value) return;
     aprsEnabled = value;
     _save();
     _applyAprs();
@@ -920,7 +925,7 @@ class RadioController extends ChangeNotifier
       shareLocation ? _longitude : null,
       precise: preciseLocation,
     );
-    aprs.setActive(Platform.isWindows && aprsEnabled && power);
+    aprs.setActive(AppPlatform.fullFeatures && aprsEnabled && power);
   }
 
   String _aprsComment() =>

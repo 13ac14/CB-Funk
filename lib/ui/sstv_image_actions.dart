@@ -6,6 +6,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 
+import '../platform/app_platform.dart';
 import '../platform/win_clipboard_image.dart';
 import '../services/app_logger.dart';
 import '../services/jpeg_encoder.dart';
@@ -301,21 +302,27 @@ class _SstvEnlargedDialogState extends State<_SstvEnlargedDialog> {
                     ),
                   ),
                 ),
-                TextButton.icon(
-                  onPressed: () => unawaited(_run(_ImageAction.copy)),
-                  icon: const Icon(Icons.copy, size: 16, color: _accent),
-                  label: const Text('Kopieren', style: TextStyle(color: _text)),
-                ),
-                const SizedBox(width: 4),
-                TextButton.icon(
-                  onPressed: () => unawaited(_run(_ImageAction.save)),
-                  icon: const Icon(Icons.save_alt, size: 16, color: _accent),
-                  label: const Text(
-                    'Speichern unter …',
-                    style: TextStyle(color: _text),
+                // Kopieren/Speichern nutzen Windows-Funktionen
+                if (!AppPlatform.android) ...[
+                  TextButton.icon(
+                    onPressed: () => unawaited(_run(_ImageAction.copy)),
+                    icon: const Icon(Icons.copy, size: 16, color: _accent),
+                    label: const Text(
+                      'Kopieren',
+                      style: TextStyle(color: _text),
+                    ),
                   ),
-                ),
-                const SizedBox(width: 4),
+                  const SizedBox(width: 4),
+                  TextButton.icon(
+                    onPressed: () => unawaited(_run(_ImageAction.save)),
+                    icon: const Icon(Icons.save_alt, size: 16, color: _accent),
+                    label: const Text(
+                      'Speichern unter …',
+                      style: TextStyle(color: _text),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                ],
                 IconButton(
                   tooltip: 'Schließen (Esc)',
                   onPressed: () => Navigator.of(context).pop(),

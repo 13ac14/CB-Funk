@@ -10,6 +10,7 @@ import 'package:mqtt_client/mqtt_server_client.dart';
 import 'package:typed_data/typed_buffers.dart';
 
 import '../config/app_config.dart';
+import '../platform/app_platform.dart';
 import 'location_privacy.dart';
 import 'app_logger.dart';
 import 'cb2/cb2_config_message.dart';
@@ -76,7 +77,8 @@ class MqttService extends ChangeNotifier {
   StreamSubscription<List<MqttReceivedMessage<MqttMessage>>>?
   _updatesSubscription;
   bool _connectInProgress = false;
-  final bool _useNetworkIsolate = Platform.isWindows;
+  // Android: eigener Netzwerk-Isolate wie unter Windows (noetig fuer CB 2)
+  final bool _useNetworkIsolate = Platform.isWindows || AppPlatform.android;
   Isolate? _networkIsolate;
   ReceivePort? _networkReceivePort;
   SendPort? _networkSendPort;
