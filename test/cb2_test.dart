@@ -18,11 +18,17 @@ import 'fake_mqtt_ws_broker.dart';
 final String _opusDll =
     '${Directory.current.path}\\build\\windows\\x64\\runner\\Release\\opus.dll';
 
-Uint8List _voice(MqttService m, int channel, int n, {int mod = 0}) {
+Uint8List _voice(
+  MqttService m,
+  int channel,
+  int n, {
+  int mod = 0,
+  double amp = 9000,
+}) {
   final payload = Uint8List(160);
   for (var i = 0; i < 160; i++) {
     final t = (n * 160 + i) / 8000;
-    payload[i] = MuLaw.encode((math.sin(2 * math.pi * 700 * t) * 9000).round());
+    payload[i] = MuLaw.encode((math.sin(2 * math.pi * 700 * t) * amp).round());
   }
   return AudioPacket(
     sender: m.senderId,
@@ -278,6 +284,69 @@ void main() {
       await speak();
       expect(heard.length, 15);
       expect(heard.first.channel, 6);
+    });
+
+    test('Kurze Stoerimpulse und Stille bleiben stumm (Entprellung)', () async {
+      await join(a, 11);
+      await join(b, 11);
+      await _ms(100);
+      final heard = <AudioPacket>[];
+      final talking = <Map<String, dynamic>>[];
+      b.audioStream.listen((d) => heard.add(AudioPacket.parse(d)!));
+      b.ctlStream.where((m) => m['ptt'] == true).listen(talking.add);
+
+      Future<void> burst(int packets, {double amp = 9000}) async {
+        a.publishPtt(11, true, 0);
+        for (var n = 0; n < packets; n++) {
+          a.publishAudio(_voice(a, 11, n, amp: amp));
+        }
+        a.publishPtt(11, false, 0);
+        await _ms(700);
+      }
+
+      // Kurzer Impuls (100 ms) und laengere Stille: weder Ton noch Anzeige
+      await burst(5);
+      await burst(30, amp: 0);
+      expect(heard, isEmpty);
+      expect(talking, isEmpty);
+      expect(b.activeTalkerCallSign, isNull);
+      expect(b.spectrumLevels[10], lessThan(0.01));
+
+      // Echter Durchgang: vollstaendig hoerbar und angezeigt
+      await burst(20);
+      expect(heard.length, 20);
+      expect(talking, isNotEmpty);
+    });
+
+    test('Kurzes Flackern in der Anwesenheit schlaegt nicht an', () async {
+      await join(a, 11);
+      var peak = 0.0;
+      broker.publish(
+        'chwi/p/bruecke',
+        utf8.encode('{"ch":11,"name":"Bruecke","tx":false}'),
+        retain: true,
+      );
+      await _until(() => a.stationCallSigns('13CBA').contains('BRUECKE'));
+      broker.publish(
+        'chwi/p/bruecke',
+        utf8.encode('{"ch":11,"name":"Bruecke","tx":true}'),
+        retain: true,
+      );
+      for (var i = 0; i < 20; i++) {
+        peak = math.max(peak, a.spectrumLevels[10]);
+        await _ms(10);
+      }
+      broker.publish(
+        'chwi/p/bruecke',
+        utf8.encode('{"ch":11,"name":"Bruecke","tx":false}'),
+        retain: true,
+      );
+      for (var i = 0; i < 100; i++) {
+        peak = math.max(peak, a.spectrumLevels[10]);
+        if (a.activeTalkerCallSign != null) fail('Sprecher angezeigt');
+        await _ms(10);
+      }
+      expect(peak, lessThan(0.01));
     });
 
     test('Stationsliste, Spektrum und Abmeldung', () async {

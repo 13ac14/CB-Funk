@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../platform/app_platform.dart';
 import '../services/packet_telnet_service.dart';
 
 const Color _panelDark = Color(0xFF100C09);
@@ -94,6 +95,10 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
   _TelnetDraft? _draft;
 
   PacketTelnetService get _t => widget.telnet;
+
+  /// Android-Hochformat: schmale Anordnung ohne Seitwaerts-Schieben
+  bool get _narrow =>
+      AppPlatform.android && MediaQuery.sizeOf(context).width < 600;
 
   @override
   void initState() {
@@ -200,6 +205,71 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
   Widget _bar() {
     final online = _t.state == TelnetState.connected;
     final busy = _t.state == TelnetState.connecting;
+    final connect = _button(
+      online || busy ? 'TRENNEN' : 'VERBINDEN',
+      active: online,
+      onPressed: online || busy
+          ? () => unawaited(_t.disconnect())
+          : _draft != null
+          ? null
+          : () => unawaited(_t.connect()),
+    );
+    final settings = IconButton(
+      tooltip: 'Telnet-Einstellungen',
+      onPressed: _draft != null ? _closeSettings : _openSettings,
+      icon: Icon(
+        Icons.settings_outlined,
+        size: 17,
+        color: _draft != null ? _accent : const Color(0xFFFFD89B),
+      ),
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+    );
+    if (_narrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            runSpacing: 6,
+            children: [
+              PacketModeSwitch(telnet: _t),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [connect, const SizedBox(width: 4), settings],
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Container(
+                width: 8,
+                height: 8,
+                decoration: BoxDecoration(
+                  color: _statusColor,
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 5),
+              Expanded(
+                child: Text(
+                  _t.targetLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _title,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
     return Row(
       children: [
         PacketModeSwitch(telnet: _t),
@@ -380,6 +450,49 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
 
   Widget _inputRow() {
     final online = _t.connected;
+    if (_narrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Expanded(child: _commandField(online)),
+              const SizedBox(width: 6),
+              _button('SENDEN', onPressed: online ? _send : null),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    _button('MH', onPressed: online ? () => _send('MH') : null),
+                    _button(
+                      'WER IST DA?',
+                      onPressed: online ? () => _send('U') : null,
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Anzeige leeren',
+                onPressed: _t.lines.isEmpty ? null : _t.clearScreen,
+                icon: const Icon(Icons.delete_sweep_outlined, size: 17),
+                color: const Color(0xFFFFD89B),
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints.tightFor(
+                  width: 28,
+                  height: 28,
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
     return Row(
       children: [
         Expanded(
@@ -426,6 +539,24 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
       ],
     );
   }
+
+  /// Befehlszeile (Android-Hochformat; am PC steht sie direkt in der Zeile)
+  Widget _commandField(bool online) => TextField(
+    controller: _input,
+    focusNode: _inputFocus,
+    enabled: online,
+    maxLength: 250,
+    style: const TextStyle(
+      color: _text,
+      fontSize: 12,
+      fontFamily: 'Consolas',
+      fontFamilyFallback: ['Courier New', 'monospace'],
+    ),
+    decoration: _decoration(
+      online ? 'Befehl (Enter sendet), z. B. MH' : 'Erst verbinden',
+    ).copyWith(counterText: ''),
+    onSubmitted: (_) => _send(),
+  );
 
   Widget _settings(_TelnetDraft d) {
     final locked =
@@ -501,32 +632,56 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Row(
-                  children: [
-                    label('SERVER'),
-                    field(
-                      d.host,
-                      TelnetSettings.defaultHost,
-                      key: const ValueKey('telnet-host'),
-                    ),
-                    const SizedBox(width: 8),
-                    const Text(
-                      'PORT',
-                      style: TextStyle(
-                        color: _title,
-                        fontSize: 9,
-                        fontWeight: FontWeight.w800,
+                if (_narrow) ...[
+                  Row(
+                    children: [
+                      label('SERVER'),
+                      field(
+                        d.host,
+                        TelnetSettings.defaultHost,
+                        key: const ValueKey('telnet-host'),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    field(
-                      d.port,
-                      '${TelnetSettings.defaultPort}',
-                      key: const ValueKey('telnet-port'),
-                      width: 70,
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      label('PORT'),
+                      field(
+                        d.port,
+                        '${TelnetSettings.defaultPort}',
+                        key: const ValueKey('telnet-port'),
+                        width: 90,
+                      ),
+                    ],
+                  ),
+                ] else
+                  Row(
+                    children: [
+                      label('SERVER'),
+                      field(
+                        d.host,
+                        TelnetSettings.defaultHost,
+                        key: const ValueKey('telnet-host'),
+                      ),
+                      const SizedBox(width: 8),
+                      const Text(
+                        'PORT',
+                        style: TextStyle(
+                          color: _title,
+                          fontSize: 9,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      field(
+                        d.port,
+                        '${TelnetSettings.defaultPort}',
+                        key: const ValueKey('telnet-port'),
+                        width: 70,
+                      ),
+                    ],
+                  ),
                 const SizedBox(height: 6),
                 Row(
                   children: [
@@ -578,36 +733,80 @@ class _PacketTelnetViewState extends State<PacketTelnetView> {
             ),
           ),
           const Divider(height: 1, color: _border),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    d.error ?? '',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFFFF8C78),
-                      fontSize: 10,
+          if (_narrow)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (d.error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        d.error!,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFFFF8C78),
+                          fontSize: 10,
+                        ),
+                      ),
+                    ),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      _button(
+                        'STANDARD',
+                        onPressed: locked
+                            ? null
+                            : () => setState(d.restoreDefaults),
+                      ),
+                      _button('ABBRECHEN', onPressed: _closeSettings),
+                      _button(
+                        'SPEICHERN',
+                        active: true,
+                        onPressed: locked ? null : _save,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      d.error ?? '',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFFF8C78),
+                        fontSize: 10,
+                      ),
                     ),
                   ),
-                ),
-                _button(
-                  'STANDARD',
-                  onPressed: locked ? null : () => setState(d.restoreDefaults),
-                ),
-                const SizedBox(width: 6),
-                _button('ABBRECHEN', onPressed: _closeSettings),
-                const SizedBox(width: 6),
-                _button(
-                  'SPEICHERN',
-                  active: true,
-                  onPressed: locked ? null : _save,
-                ),
-              ],
+                  _button(
+                    'STANDARD',
+                    onPressed: locked
+                        ? null
+                        : () => setState(d.restoreDefaults),
+                  ),
+                  const SizedBox(width: 6),
+                  _button('ABBRECHEN', onPressed: _closeSettings),
+                  const SizedBox(width: 6),
+                  _button(
+                    'SPEICHERN',
+                    active: true,
+                    onPressed: locked ? null : _save,
+                  ),
+                ],
+              ),
             ),
-          ),
         ],
       ),
     );

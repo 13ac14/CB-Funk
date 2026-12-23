@@ -57,6 +57,9 @@ class _Station {
   String name = '';
   bool transmitting = false;
   DateTime seen = DateTime.now();
+
+  /// "Sendet" laut Anwesenheit, aber noch nicht lange genug bestaetigt
+  Timer? pending;
 }
 
 /// Laufender Empfang einer Station
@@ -71,6 +74,12 @@ class _Incoming {
   Timer? silence;
   int channel = 0;
   int? lastSeq;
+
+  /// Erst bestaetigte Durchgaenge werden angezeigt und hoerbar (Entprellung:
+  /// kurze Stoer- oder Restimpulse, z. B. ueber die SVXLink-Bruecke)
+  bool confirmed = false;
+  int packets = 0;
+  int loud = 0;
 
   void close() {
     release?.cancel();
@@ -111,6 +120,23 @@ class Cb2Link {
   static const int prebufferPackets = 10;
   static const Duration _maxHold = Duration(milliseconds: 350);
   static const Duration _silence = Duration(milliseconds: 500);
+
+  /// Entprellung des Empfangs: Ein Durchgang zaehlt erst ab 12 Paketen
+  /// (240 ms), von denen mindestens 6 hoerbaren Pegel haben (Effektivwert
+  /// ueber 300 von 32767, etwa -41 dBFS). Kuerzere oder stille Fetzen
+  /// (Squelch-Reste, Stille-Pakete einer Bruecke) bleiben stumm und ohne
+  /// Anzeige.
+  static const int confirmPackets = 12;
+  static const int confirmLoudPackets = 6;
+  static const double loudRms = 300;
+
+  /// Unbestaetigt nie mehr als 1 s vorhalten (spaeter einsetzende Sprache
+  /// soll nicht mit grosser Verzoegerung beginnen)
+  static const int _maxUnconfirmed = 50;
+
+  /// "Sendet" aus der Anwesenheit erst nach 0,8 s anzeigen: kurzes Flackern
+  /// (an/aus) einer Station schlaegt so weder Spektrum noch Sprecher an
+  static const Duration presenceConfirm = Duration(milliseconds: 800);
 
   /// Stationen melden sich alle 30 s
   static const Duration _stationTimeout = Duration(seconds: 75);
@@ -286,7 +312,7 @@ class Cb2Link {
     _refresh?.cancel();
     _stopTransmission();
     _dropIncoming();
-    _stations.clear();
+    _clearStations();
     _sendState();
   }
 
@@ -415,6 +441,12 @@ class Cb2Link {
     final old = _stations[id];
     final next = bytes.isEmpty ? null : Cb2Presence.parse(bytes);
     if (old != null &&
+        (next == null || next.channel != old.channel || !next.transmitting)) {
+      // Nur kurz "sendet": nie angezeigt, also auch nichts zu beenden
+      old.pending?.cancel();
+      old.pending = null;
+    }
+    if (old != null &&
         old.transmitting &&
         (next == null || next.channel != old.channel)) {
       _emitCtl(old.channel, id, {'ptt': false});
@@ -424,18 +456,36 @@ class Cb2Link {
       _stations.remove(id);
       return;
     }
-    final wasTransmitting = old?.transmitting ?? false;
-    _stations[id] = (old ?? _Station())
+    final station = _stations[id] = (old ?? _Station())
       ..channel = next.channel
       ..name = next.name
-      ..transmitting = next.transmitting
       ..seen = DateTime.now();
+    final wasTransmitting = station.transmitting;
+    final voice = _incoming[id]?.confirmed ?? false;
+    // Ende gilt sofort, Beginn erst bestaetigt (Sprache oder 0,8 s Dauer)
+    final talking = voice || (next.transmitting && wasTransmitting);
+    if (next.transmitting && !talking) {
+      station.pending ??= Timer(presenceConfirm, () {
+        station.pending = null;
+        if (_stations[id] != station || station.transmitting) return;
+        station.transmitting = true;
+        _emitCtl(station.channel, id, {'hb': true, 'tx': true, 'ptt': true});
+      });
+    }
+    station.transmitting = talking;
     _emitCtl(next.channel, id, {
       'hb': true,
-      'tx': next.transmitting,
+      'tx': talking,
       'map': next.position, // nur fuer die Karte Map User
-      if (next.transmitting != wasTransmitting) 'ptt': next.transmitting,
+      if (talking != wasTransmitting) 'ptt': talking,
     });
+  }
+
+  void _clearStations() {
+    for (final s in _stations.values) {
+      s.pending?.cancel();
+    }
+    _stations.clear();
   }
 
   /// Die Stationsliste im Programm erwartet alle paar Sekunden ein
@@ -444,6 +494,7 @@ class Cb2Link {
     final now = DateTime.now();
     _stations.removeWhere((id, s) {
       if (now.difference(s.seen) < _stationTimeout) return false;
+      s.pending?.cancel();
       if (s.transmitting) _emitCtl(s.channel, id, {'ptt': false});
       return true;
     });
@@ -488,8 +539,6 @@ class Cb2Link {
         log('ERROR', 'Opus nicht verfügbar', e);
         return;
       }
-      _stations[id]?.transmitting = true;
-      _emitCtl(channel, id, {'ptt': true});
     }
     if (rx.lastSeq == packet.seq) return; // doppelt zugestellt
     rx.lastSeq = packet.seq;
@@ -516,6 +565,24 @@ class Cb2Link {
 
     rx.silence?.cancel();
     rx.silence = Timer(_silence, () => _endIncoming(id));
+    if (!rx.confirmed) {
+      rx.packets++;
+      if (_isLoud(pcm)) rx.loud++;
+      final waiting = rx.held!..add(out);
+      if (waiting.length > _maxUnconfirmed) {
+        waiting.removeRange(0, waiting.length - prebufferPackets);
+      }
+      if (rx.packets < confirmPackets || rx.loud < confirmLoudPackets) return;
+      // Bestaetigt: jetzt erst Anzeige (Sprecher, Spektrum) und Ton
+      rx.confirmed = true;
+      final station = _stations[id];
+      station?.pending?.cancel();
+      station?.pending = null;
+      station?.transmitting = true;
+      _emitCtl(channel, id, {'ptt': true});
+      _release(rx);
+      return;
+    }
     final held = rx.held;
     if (held == null) {
       _emitVoice(out);
@@ -539,10 +606,24 @@ class Cb2Link {
     held?.forEach(_emitVoice);
   }
 
+  static bool _isLoud(Int16List pcm) {
+    if (pcm.isEmpty) return false;
+    var sum = 0.0;
+    for (final s in pcm) {
+      sum += s * s;
+    }
+    return sum / pcm.length > loudRms * loudRms;
+  }
+
   /// Durchgang zu Ende (Ende-Paket oder nichts mehr gekommen)
   void _endIncoming(String id) {
     final rx = _incoming.remove(id);
     if (rx == null) return;
+    if (!rx.confirmed) {
+      // Stoer- oder Restimpuls: weder Ton noch Anzeige, still verwerfen
+      rx.close();
+      return;
+    }
     _release(rx);
     rx.close();
     _stations[id]?.transmitting = false;

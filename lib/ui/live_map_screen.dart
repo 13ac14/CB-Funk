@@ -5,6 +5,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:provider/provider.dart';
 
+import '../platform/app_platform.dart';
 import '../services/aprs/aprs_codec.dart';
 import '../services/aprs/aprs_service.dart';
 import '../services/map_station_registry.dart';
@@ -106,56 +107,106 @@ class _LiveMapScreenState extends State<LiveMapScreen>
         ? const LatLng(51.1657, 10.4515)
         : LatLng(stations.first.latitude, stations.first.longitude);
 
+    // Android-Hochformat: Kopfzeile schmal, Zaehler unter dem Titel
+    final narrow =
+        AppPlatform.android && MediaQuery.sizeOf(context).width < 600;
+    final count =
+        '${stations.length} Station${stations.length == 1 ? '' : 'en'}'
+        '${radio.aprsEnabled ? ' · ${aprsStations.length} APRS' : ''}';
     return Scaffold(
       body: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.all(14),
+          padding: EdgeInsets.all(narrow ? 8 : 14),
           child: Column(
             children: [
-              Row(
-                children: [
-                  IconButton.filledTonal(
-                    onPressed: widget.onBack,
-                    tooltip: 'Zum Funkgerät',
-                    icon: const Icon(Icons.radio),
-                  ),
-                  const SizedBox(width: 14),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'LIVE-KARTE',
-                          style: TextStyle(
-                            fontSize: 24,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 1.5,
+              if (narrow)
+                Row(
+                  children: [
+                    IconButton.filledTonal(
+                      onPressed: widget.onBack,
+                      tooltip: 'Zum Funkgerät',
+                      icon: const Icon(Icons.radio),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text(
+                              'LIVE-KARTE',
+                              style: TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.5,
+                              ),
+                            ),
                           ),
-                        ),
-                        Text(
-                          'Aktive Stationen · CB-Kanäle 1–80',
-                          style: TextStyle(color: CbColors.textDim),
-                        ),
-                      ],
+                          Text(
+                            count,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: CbColors.displayBlue,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Text(
-                    '${stations.length} Station${stations.length == 1 ? '' : 'en'}'
-                    '${radio.aprsEnabled ? ' · ${aprsStations.length} APRS' : ''}',
-                    style: const TextStyle(
-                      color: CbColors.displayBlue,
-                      fontWeight: FontWeight.w700,
+                    IconButton(
+                      onPressed: () => showSettings(context),
+                      tooltip: 'Standort-Einstellungen',
+                      icon: const Icon(Icons.settings),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton(
-                    onPressed: () => showSettings(context),
-                    tooltip: 'Standort-Einstellungen',
-                    icon: const Icon(Icons.settings),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
+                  ],
+                )
+              else
+                Row(
+                  children: [
+                    IconButton.filledTonal(
+                      onPressed: widget.onBack,
+                      tooltip: 'Zum Funkgerät',
+                      icon: const Icon(Icons.radio),
+                    ),
+                    const SizedBox(width: 14),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'LIVE-KARTE',
+                            style: TextStyle(
+                              fontSize: 24,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: 1.5,
+                            ),
+                          ),
+                          Text(
+                            'Aktive Stationen · CB-Kanäle 1–80',
+                            style: TextStyle(color: CbColors.textDim),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Text(
+                      '${stations.length} Station${stations.length == 1 ? '' : 'en'}'
+                      '${radio.aprsEnabled ? ' · ${aprsStations.length} APRS' : ''}',
+                      style: const TextStyle(
+                        color: CbColors.displayBlue,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    IconButton(
+                      onPressed: () => showSettings(context),
+                      tooltip: 'Standort-Einstellungen',
+                      icon: const Icon(Icons.settings),
+                    ),
+                  ],
+                ),
+              SizedBox(height: narrow ? 8 : 12),
               Expanded(
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(16),
@@ -211,7 +262,13 @@ class _LiveMapScreenState extends State<LiveMapScreen>
                         Align(
                           alignment: Alignment.topCenter,
                           child: Container(
-                            margin: const EdgeInsets.all(16),
+                            // Android schmal: nicht unter die Zoom-Tasten
+                            margin: EdgeInsets.fromLTRB(
+                              16,
+                              16,
+                              narrow ? 76 : 16,
+                              16,
+                            ),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 18,
                               vertical: 12,

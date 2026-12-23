@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import 'services/app_logger.dart';
+import 'services/extra_trusted_roots.dart';
 import 'services/mqtt_service.dart';
 import 'state/radio_controller.dart';
 import 'ui/nav.dart';
@@ -15,41 +16,64 @@ import 'ui/settings_screen.dart';
 import 'ui/theme.dart';
 
 Future<void> main() async {
-  runZonedGuarded(() async {
-    WidgetsFlutterBinding.ensureInitialized();
-    AppLogger.init();
+  runZonedGuarded(
+    () async {
+      WidgetsFlutterBinding.ensureInitialized();
+      AppLogger.init();
 
-    FlutterError.onError = (FlutterErrorDetails details) {
-      FlutterError.presentError(details);
-      AppLogger.error(
-        'FLUTTER',
-        'Ungefangener Flutter-UI-Fehler: ${details.exceptionAsString()}',
-        details.exception,
-        details.stack,
-      );
-    };
+      FlutterError.onError = (FlutterErrorDetails details) {
+        FlutterError.presentError(details);
+        AppLogger.error(
+          'FLUTTER',
+          'Ungefangener Flutter-UI-Fehler: ${details.exceptionAsString()}',
+          details.exception,
+          details.stack,
+        );
+      };
 
-    PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
-      AppLogger.error('PLATFORM', 'Ungefangener Plattform-Fehler: $error', error, stack);
-      return true; // Verhindert unkontrollierten Absturz
-    };
+      PlatformDispatcher.instance.onError = (Object error, StackTrace stack) {
+        AppLogger.error(
+          'PLATFORM',
+          'Ungefangener Plattform-Fehler: $error',
+          error,
+          stack,
+        );
+        return true; // Verhindert unkontrollierten Absturz
+      };
 
-    if (defaultTargetPlatform == TargetPlatform.android) {
-      AppLogger.info('SYSTEM', 'Konfiguriere Android Orientierung (Portrait)');
-      try {
-        await SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
-      } catch (e) {
-        AppLogger.warn('SYSTEM', 'Orientierung konnte nicht gesetzt werden: $e');
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        AppLogger.info(
+          'SYSTEM',
+          'Konfiguriere Android Orientierung (Portrait)',
+        );
+        try {
+          await SystemChrome.setPreferredOrientations([
+            DeviceOrientation.portraitUp,
+          ]);
+        } catch (e) {
+          AppLogger.warn(
+            'SYSTEM',
+            'Orientierung konnte nicht gesetzt werden: $e',
+          );
+        }
+        // Android 7.0: Let's-Encrypt-Wurzel fuer HTTPS/WSS nachruesten
+        ExtraTrustedRoots.ensure();
       }
-    }
 
-    // Windows: Das Fenster legt der native Runner an (windows/runner) und
-    // zeigt es, sobald das erste Bild gezeichnet ist. Hier ist nichts zu tun.
-    AppLogger.info('APP', 'Starte CbFunkApp UI');
-    runApp(const CbFunkApp());
-  }, (Object error, StackTrace stack) {
-    AppLogger.error('GLOBAL', 'Ungefangene Zone-Ausnahme abgefangen: $error', error, stack);
-  });
+      // Windows: Das Fenster legt der native Runner an (windows/runner) und
+      // zeigt es, sobald das erste Bild gezeichnet ist. Hier ist nichts zu tun.
+      AppLogger.info('APP', 'Starte CbFunkApp UI');
+      runApp(const CbFunkApp());
+    },
+    (Object error, StackTrace stack) {
+      AppLogger.error(
+        'GLOBAL',
+        'Ungefangene Zone-Ausnahme abgefangen: $error',
+        error,
+        stack,
+      );
+    },
+  );
 }
 
 class CbFunkApp extends StatelessWidget {
@@ -71,17 +95,32 @@ class CbFunkApp extends StatelessWidget {
               r.mqtt.connect();
               r.mqtt.joinChannel(r.channel);
             } catch (e, st) {
-              AppLogger.error('APP', 'Fehler beim Starten der MQTT-Verbindung: $e', e, st);
+              AppLogger.error(
+                'APP',
+                'Fehler beim Starten der MQTT-Verbindung: $e',
+                e,
+                st,
+              );
             }
             try {
               r.audio.init(); // Lautsprecher-Stream + Empfangs-Loop starten
             } catch (e, st) {
-              AppLogger.error('APP', 'Fehler beim Starten der Audio-Engine: $e', e, st);
+              AppLogger.error(
+                'APP',
+                'Fehler beim Starten der Audio-Engine: $e',
+                e,
+                st,
+              );
             }
             try {
               r.loadSettings(); // gespeicherte Einstellungen laden
             } catch (e, st) {
-              AppLogger.error('APP', 'Fehler beim Laden der Einstellungen: $e', e, st);
+              AppLogger.error(
+                'APP',
+                'Fehler beim Laden der Einstellungen: $e',
+                e,
+                st,
+              );
             }
             return r;
           },
@@ -113,8 +152,9 @@ class DesktopCanvas extends StatelessWidget {
   static final Size designSize = _previewSize() ?? const Size(1280, 720);
 
   /// Nur zum Testen: --dart-define=PREVIEW_TEXT_SCALE=1.3 (grosse Handy-Schrift)
-  static final double? _previewTextScale =
-      double.tryParse(const String.fromEnvironment('PREVIEW_TEXT_SCALE'));
+  static final double? _previewTextScale = double.tryParse(
+    const String.fromEnvironment('PREVIEW_TEXT_SCALE'),
+  );
 
   static Size? _previewSize() {
     const raw = String.fromEnvironment('PREVIEW_SIZE');
@@ -124,6 +164,7 @@ class DesktopCanvas extends StatelessWidget {
     final h = double.tryParse(parts[1]);
     return (w == null || h == null) ? null : Size(w, h);
   }
+
   final Widget child;
 
   @override

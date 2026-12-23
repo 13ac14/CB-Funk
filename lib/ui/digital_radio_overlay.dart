@@ -47,6 +47,10 @@ class DigitalRadioOverlay extends StatefulWidget {
 }
 
 class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
+  /// Android-Hochformat: schmale Anordnung ohne Seitwaerts-Schieben
+  bool get _narrow =>
+      AppPlatform.android && MediaQuery.sizeOf(context).width < 600;
+
   @override
   Widget build(BuildContext context) {
     final isSstv = widget.mode == DigitalOverlayMode.sstv;
@@ -116,13 +120,29 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
             _notice('Martin 1 · Scottie 1 · Robot 36 · Auto-Slant-Empfang'),
           const SizedBox(height: 8),
           Expanded(
-            child: Row(
-              children: [
-                Expanded(flex: 3, child: _imagePreview(service)),
-                const SizedBox(width: 10),
-                Expanded(flex: 2, child: _recentImages(service.recentImages)),
-              ],
-            ),
+            child: _narrow
+                // Hochformat: Bild oben, letzte Bilder als Leiste darunter
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Expanded(child: _imagePreview(service)),
+                      const SizedBox(height: 6),
+                      SizedBox(
+                        height: 78,
+                        child: _recentStrip(service.recentImages),
+                      ),
+                    ],
+                  )
+                : Row(
+                    children: [
+                      Expanded(flex: 3, child: _imagePreview(service)),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        flex: 2,
+                        child: _recentImages(service.recentImages),
+                      ),
+                    ],
+                  ),
           ),
           const SizedBox(height: 6),
           _audioRow(
@@ -131,70 +151,77 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
             onRx: service.toggleRx,
           ),
           const SizedBox(height: 4),
-          Row(
-            children: [
-              const Text(
-                'MODUS',
-                style: TextStyle(
-                  color: Color(0xFFE9C99C),
-                  fontWeight: FontWeight.w800,
-                  fontSize: 10,
+          if (_narrow)
+            _sstvControlsNarrow(service, valid)
+          else
+            Row(
+              children: [
+                const Text(
+                  'MODUS',
+                  style: TextStyle(
+                    color: Color(0xFFE9C99C),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 10,
+                  ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              DropdownButton<SstvMode>(
-                value: service.selectedMode,
-                dropdownColor: const Color(0xFF352116),
-                style: const TextStyle(color: Color(0xFFFFE1B4), fontSize: 12),
-                underline: const SizedBox.shrink(),
-                items: SstvMode.values
-                    .map(
-                      (mode) => DropdownMenuItem(
-                        value: mode,
-                        child: Text(mode.label),
-                      ),
-                    )
-                    .toList(),
-                onChanged: service.modeLocked
-                    ? null
-                    : (mode) {
-                        if (mode != null) service.setMode(mode);
-                      },
-              ),
-              const Spacer(),
-              _smallButton(
-                service.loadingImage ? 'LÄDT …' : 'BILD LADEN',
-                onPressed: service.sending || service.loadingImage
-                    ? null
-                    : () => _runSstv(
-                        () => service.loadImage(
-                          () => _showSstvImagePicker(context),
+                const SizedBox(width: 8),
+                DropdownButton<SstvMode>(
+                  value: service.selectedMode,
+                  dropdownColor: const Color(0xFF352116),
+                  style: const TextStyle(
+                    color: Color(0xFFFFE1B4),
+                    fontSize: 12,
+                  ),
+                  underline: const SizedBox.shrink(),
+                  items: SstvMode.values
+                      .map(
+                        (mode) => DropdownMenuItem(
+                          value: mode,
+                          child: Text(mode.label),
                         ),
-                      ),
-              ),
-              const SizedBox(width: 7),
-              _smallButton(
-                'KAMERA',
-                onPressed: service.sending || service.loadingImage
-                    ? null
-                    : () => _runSstv(
-                        () => service.loadImage(
-                          () => _showSstvCamera(context, service.selectedMode),
+                      )
+                      .toList(),
+                  onChanged: service.modeLocked
+                      ? null
+                      : (mode) {
+                          if (mode != null) service.setMode(mode);
+                        },
+                ),
+                const Spacer(),
+                _smallButton(
+                  service.loadingImage ? 'LÄDT …' : 'BILD LADEN',
+                  onPressed: service.sending || service.loadingImage
+                      ? null
+                      : () => _runSstv(
+                          () => service.loadImage(
+                            () => _showSstvImagePicker(context),
+                          ),
                         ),
-                      ),
-              ),
-              const SizedBox(width: 7),
-              _smallButton(
-                service.sending ? 'ABBRECHEN' : 'SENDEN',
-                active: service.sending,
-                onPressed: service.sending
-                    ? widget.radio.cancelDigitalTransmission
-                    : !valid
-                    ? null
-                    : () => _runSstv(service.send),
-              ),
-            ],
-          ),
+                ),
+                const SizedBox(width: 7),
+                _smallButton(
+                  'KAMERA',
+                  onPressed: service.sending || service.loadingImage
+                      ? null
+                      : () => _runSstv(
+                          () => service.loadImage(
+                            () =>
+                                _showSstvCamera(context, service.selectedMode),
+                          ),
+                        ),
+                ),
+                const SizedBox(width: 7),
+                _smallButton(
+                  service.sending ? 'ABBRECHEN' : 'SENDEN',
+                  active: service.sending,
+                  onPressed: service.sending
+                      ? widget.radio.cancelDigitalTransmission
+                      : !valid
+                      ? null
+                      : () => _runSstv(service.send),
+                ),
+              ],
+            ),
           _repeaterRow(service),
           const SizedBox(height: 4),
           if (service.sending || service.receiving || service.decoding)
@@ -223,6 +250,127 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
       );
     },
   );
+
+  /// Android-Hochformat: Modus in einer Zeile, darunter drei gleich breite
+  /// Tasten (Bild laden, Kamera, Senden)
+  Widget _sstvControlsNarrow(SstvService service, bool valid) {
+    final busy = service.sending || service.loadingImage;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            const Text(
+              'MODUS',
+              style: TextStyle(
+                color: Color(0xFFE9C99C),
+                fontWeight: FontWeight.w800,
+                fontSize: 10,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: DropdownButton<SstvMode>(
+                value: service.selectedMode,
+                isExpanded: true,
+                dropdownColor: const Color(0xFF352116),
+                style: const TextStyle(color: Color(0xFFFFE1B4), fontSize: 12),
+                underline: const SizedBox.shrink(),
+                items: SstvMode.values
+                    .map(
+                      (mode) => DropdownMenuItem(
+                        value: mode,
+                        child: Text(mode.label),
+                      ),
+                    )
+                    .toList(),
+                onChanged: service.modeLocked
+                    ? null
+                    : (mode) {
+                        if (mode != null) service.setMode(mode);
+                      },
+              ),
+            ),
+          ],
+        ),
+        Row(
+          children: [
+            Expanded(
+              child: _smallButton(
+                service.loadingImage ? 'LÄDT …' : 'BILD LADEN',
+                onPressed: busy
+                    ? null
+                    : () => _runSstv(
+                        () => service.loadImage(
+                          () => _showSstvImagePicker(context),
+                        ),
+                      ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: _smallButton(
+                'KAMERA',
+                onPressed: busy
+                    ? null
+                    : () => _runSstv(
+                        () => service.loadImage(
+                          () => _showSstvCamera(context, service.selectedMode),
+                        ),
+                      ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: _smallButton(
+                service.sending ? 'ABBRECHEN' : 'SENDEN',
+                active: service.sending,
+                onPressed: service.sending
+                    ? widget.radio.cancelDigitalTransmission
+                    : !valid
+                    ? null
+                    : () => _runSstv(service.send),
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  /// Android-Hochformat: letzte Bilder als waagerechte Leiste
+  Widget _recentStrip(List<File> files) => files.isEmpty
+      ? const Center(
+          child: Text(
+            'Noch keine Bilder',
+            style: TextStyle(color: Color(0xFFBAA084), fontSize: 10),
+          ),
+        )
+      : Row(
+          children: [
+            for (var i = 0; i < files.length; i++) ...[
+              if (i > 0) const SizedBox(width: 6),
+              Expanded(
+                child: SstvImageActions(
+                  title: _recentTitle(files[i]),
+                  suggestedName: _fileBaseName(files[i]),
+                  loadPng: files[i].readAsBytes,
+                  child: Container(
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF100C09),
+                      border: Border.all(color: const Color(0xFF6D482C)),
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(5),
+                      child: Image.file(files[i], fit: BoxFit.cover),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ],
+        );
 
   Widget _imagePreview(SstvService service) {
     final loaded = service.loadedImage;
@@ -389,6 +537,19 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
     final notice = _notice('Nur auf Kanal 24 aktiv · 1200 Baud');
     final telnet = widget.telnet;
     if (telnet == null) return notice;
+    if (_narrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Align(
+            alignment: Alignment.centerLeft,
+            child: PacketModeSwitch(telnet: telnet),
+          ),
+          const SizedBox(height: 6),
+          notice,
+        ],
+      );
+    }
     return Row(
       children: [
         PacketModeSwitch(telnet: telnet),
@@ -471,92 +632,197 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
             onRx: service.toggleRx,
           ),
           const SizedBox(height: 6),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _destination,
-                  enabled: !service.sending,
-                  // Rufzeichen mit SSID, z. B. DH9YAP-2
-                  maxLength: 9,
-                  textCapitalization: TextCapitalization.characters,
-                  decoration: _fieldDecoration('TO', counterText: ''),
-                  style: const TextStyle(color: Color(0xFFFFE1B4)),
+          if (_narrow)
+            ..._packetInputNarrow(service, valid)
+          else ...[
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _destination,
+                    enabled: !service.sending,
+                    // Rufzeichen mit SSID, z. B. DH9YAP-2
+                    maxLength: 9,
+                    textCapitalization: TextCapitalization.characters,
+                    decoration: _fieldDecoration('TO', counterText: ''),
+                    style: const TextStyle(color: Color(0xFFFFE1B4)),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                flex: 3,
-                child: TextField(
-                  controller: _message,
-                  enabled: !service.sending,
-                  maxLength: 240,
-                  textCapitalization: TextCapitalization.sentences,
-                  decoration: _fieldDecoration('Nachricht'),
-                  style: const TextStyle(color: Color(0xFFFFE1B4)),
-                  onSubmitted: (_) => _sendPacket(service, valid),
+                const SizedBox(width: 6),
+                Expanded(
+                  flex: 3,
+                  child: TextField(
+                    controller: _message,
+                    enabled: !service.sending,
+                    maxLength: 240,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: _fieldDecoration('Nachricht'),
+                    style: const TextStyle(color: Color(0xFFFFE1B4)),
+                    onSubmitted: (_) => _sendPacket(service, valid),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 6),
-              _smallButton(
-                service.sending ? 'SENDET…' : 'SENDEN',
-                active: service.sending,
-                onPressed: !valid || service.sending
-                    ? null
-                    : () => _sendPacket(service, valid),
-              ),
-            ],
-          ),
-          Row(
-            children: [
-              Switch(
-                value: service.logging,
-                onChanged: (value) {
-                  service.setLogging(value);
-                },
-                activeThumbColor: const Color(0xFFFFC666),
-              ),
-              const Text(
-                'Lokales Text-Log',
-                style: TextStyle(color: Color(0xFFE4CCAA), fontSize: 10),
-              ),
-              const SizedBox(width: 10),
-              const Text(
-                'VORLAUF',
-                style: TextStyle(
-                  color: Color(0xFFE9C99C),
-                  fontWeight: FontWeight.w800,
-                  fontSize: 9,
+                const SizedBox(width: 6),
+                _smallButton(
+                  service.sending ? 'SENDET…' : 'SENDEN',
+                  active: service.sending,
+                  onPressed: !valid || service.sending
+                      ? null
+                      : () => _sendPacket(service, valid),
                 ),
-              ),
-              const SizedBox(width: 4),
-              DropdownButton<int>(
-                value: service.leadInMs,
-                isDense: true,
-                dropdownColor: const Color(0xFF352116),
-                style: const TextStyle(color: Color(0xFFFFE1B4), fontSize: 10),
-                underline: const SizedBox.shrink(),
-                items: [
-                  for (final ms in PacketRadioService.leadInOptions)
-                    DropdownMenuItem(value: ms, child: Text('$ms ms')),
-                ],
-                onChanged: service.sending
-                    ? null
-                    : (ms) {
-                        if (ms != null) service.setLeadIn(ms);
-                      },
-              ),
-              const Spacer(),
-              Text(
-                service.status,
-                style: const TextStyle(color: Color(0xFFE4CCAA), fontSize: 9),
-              ),
-            ],
-          ),
+              ],
+            ),
+            Row(
+              children: [
+                Switch(
+                  value: service.logging,
+                  onChanged: (value) {
+                    service.setLogging(value);
+                  },
+                  activeThumbColor: const Color(0xFFFFC666),
+                ),
+                const Text(
+                  'Lokales Text-Log',
+                  style: TextStyle(color: Color(0xFFE4CCAA), fontSize: 10),
+                ),
+                const SizedBox(width: 10),
+                const Text(
+                  'VORLAUF',
+                  style: TextStyle(
+                    color: Color(0xFFE9C99C),
+                    fontWeight: FontWeight.w800,
+                    fontSize: 9,
+                  ),
+                ),
+                const SizedBox(width: 4),
+                DropdownButton<int>(
+                  value: service.leadInMs,
+                  isDense: true,
+                  dropdownColor: const Color(0xFF352116),
+                  style: const TextStyle(
+                    color: Color(0xFFFFE1B4),
+                    fontSize: 10,
+                  ),
+                  underline: const SizedBox.shrink(),
+                  items: [
+                    for (final ms in PacketRadioService.leadInOptions)
+                      DropdownMenuItem(value: ms, child: Text('$ms ms')),
+                  ],
+                  onChanged: service.sending
+                      ? null
+                      : (ms) {
+                          if (ms != null) service.setLeadIn(ms);
+                        },
+                ),
+                const Spacer(),
+                Text(
+                  service.status,
+                  style: const TextStyle(color: Color(0xFFE4CCAA), fontSize: 9),
+                ),
+              ],
+            ),
+          ],
         ],
       );
     },
   );
+
+  /// Android-Hochformat: Empfaenger + Senden, Nachricht in voller Breite,
+  /// darunter Log/Vorlauf und der Status in eigener Zeile
+  List<Widget> _packetInputNarrow(PacketRadioService service, bool valid) => [
+    Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: _destination,
+            enabled: !service.sending,
+            // Rufzeichen mit SSID, z. B. DH9YAP-2
+            maxLength: 9,
+            textCapitalization: TextCapitalization.characters,
+            decoration: _fieldDecoration('TO', counterText: ''),
+            style: const TextStyle(color: Color(0xFFFFE1B4)),
+          ),
+        ),
+        const SizedBox(width: 6),
+        _smallButton(
+          service.sending ? 'SENDET…' : 'SENDEN',
+          active: service.sending,
+          onPressed: !valid || service.sending
+              ? null
+              : () => _sendPacket(service, valid),
+        ),
+      ],
+    ),
+    const SizedBox(height: 6),
+    TextField(
+      controller: _message,
+      enabled: !service.sending,
+      maxLength: 240,
+      textCapitalization: TextCapitalization.sentences,
+      decoration: _fieldDecoration('Nachricht'),
+      style: const TextStyle(color: Color(0xFFFFE1B4)),
+      onSubmitted: (_) => _sendPacket(service, valid),
+    ),
+    Wrap(
+      crossAxisAlignment: WrapCrossAlignment.center,
+      spacing: 10,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Switch(
+              value: service.logging,
+              onChanged: (value) {
+                service.setLogging(value);
+              },
+              activeThumbColor: const Color(0xFFFFC666),
+            ),
+            const Flexible(
+              child: Text(
+                'Lokales Text-Log',
+                style: TextStyle(color: Color(0xFFE4CCAA), fontSize: 10),
+              ),
+            ),
+          ],
+        ),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'VORLAUF',
+              style: TextStyle(
+                color: Color(0xFFE9C99C),
+                fontWeight: FontWeight.w800,
+                fontSize: 9,
+              ),
+            ),
+            const SizedBox(width: 4),
+            DropdownButton<int>(
+              value: service.leadInMs,
+              isDense: true,
+              dropdownColor: const Color(0xFF352116),
+              style: const TextStyle(color: Color(0xFFFFE1B4), fontSize: 10),
+              underline: const SizedBox.shrink(),
+              items: [
+                for (final ms in PacketRadioService.leadInOptions)
+                  DropdownMenuItem(value: ms, child: Text('$ms ms')),
+              ],
+              onChanged: service.sending
+                  ? null
+                  : (ms) {
+                      if (ms != null) service.setLeadIn(ms);
+                    },
+            ),
+          ],
+        ),
+      ],
+    ),
+    Text(
+      service.status,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(color: Color(0xFFE4CCAA), fontSize: 9),
+    ),
+  ];
 
   final TextEditingController _destination = TextEditingController(text: 'CQ');
   final TextEditingController _message = TextEditingController();
@@ -597,6 +863,7 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
   /// SSTV-Repeater: zuletzt empfangenes Bild im Intervall erneut senden
   Widget _repeaterRow(SstvService service) {
     final repeater = service.repeater;
+    if (_narrow) return _repeaterNarrow(service);
     return SizedBox(
       height: 26,
       child: Row(
@@ -663,6 +930,82 @@ class _DigitalRadioOverlayState extends State<DigitalRadioOverlay> {
           ),
         ],
       ),
+    );
+  }
+
+  /// Android-Hochformat: Schalter und Intervall oben, Hinweis darunter
+  Widget _repeaterNarrow(SstvService service) {
+    final repeater = service.repeater;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            SizedBox(
+              width: 26,
+              height: 30,
+              child: Checkbox(
+                value: repeater.enabled,
+                visualDensity: VisualDensity.compact,
+                activeColor: const Color(0xFFFFC666),
+                checkColor: const Color(0xFF21150F),
+                side: const BorderSide(color: Color(0xFF9B7048)),
+                onChanged: (value) =>
+                    service.setRepeaterEnabled(value ?? false),
+              ),
+            ),
+            const SizedBox(width: 4),
+            const Text(
+              'REPEATER',
+              style: TextStyle(
+                color: Color(0xFFE9C99C),
+                fontWeight: FontWeight.w800,
+                fontSize: 9,
+              ),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: DropdownButton<int>(
+                value: repeater.intervalMinutes,
+                isDense: true,
+                isExpanded: true,
+                dropdownColor: const Color(0xFF352116),
+                style: const TextStyle(color: Color(0xFFFFE1B4), fontSize: 10),
+                underline: const SizedBox.shrink(),
+                items: [
+                  for (final minutes in SstvRepeater.intervalOptions)
+                    DropdownMenuItem(
+                      value: minutes,
+                      child: Text(
+                        minutes < 60
+                            ? 'alle $minutes Min.'
+                            : 'alle ${minutes ~/ 60} Std.',
+                      ),
+                    ),
+                ],
+                onChanged: (minutes) {
+                  if (minutes != null) service.setRepeaterInterval(minutes);
+                },
+              ),
+            ),
+          ],
+        ),
+        Text(
+          repeater.enabled
+              ? repeater.status
+              : service.repeaterHasImage
+              ? 'Sendet das zuletzt empfangene Bild erneut'
+              : 'Sendet das zuletzt empfangene Bild erneut · noch keins',
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            color: repeater.enabled
+                ? const Color(0xFFFFC666)
+                : const Color(0xFFBAA084),
+            fontSize: 9,
+          ),
+        ),
+      ],
     );
   }
 

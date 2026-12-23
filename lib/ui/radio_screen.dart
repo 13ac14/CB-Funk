@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../platform/android_fullscreen.dart';
 import '../platform/app_platform.dart';
 import '../platform/desktop_window.dart';
 import '../models/enums.dart';
@@ -37,7 +38,7 @@ class RadioScreen extends StatefulWidget {
   State<RadioScreen> createState() => _RadioScreenState();
 }
 
-class _RadioScreenState extends State<RadioScreen> {
+class _RadioScreenState extends State<RadioScreen> with WidgetsBindingObserver {
   bool _showMap = false;
   bool _showUserMap = false;
   UserMapService? _userMap;
@@ -55,6 +56,13 @@ class _RadioScreenState extends State<RadioScreen> {
   /// SDR-Empfang (Windows, Phase 1 nur Empfang): laeuft unabhaengig vom Fenster
   SdrService? _sdrService;
   bool _sdrOpen = false;
+
+  /// Android: Vollbild folgt POWER (ein = Leisten ausgeblendet)
+  RadioController? _fullscreenRadio;
+  bool? _fullscreenOn;
+
+  /// Android: Finger, der die PTT-Taste gerade haelt
+  int? _pttPointer;
 
   @override
   void initState() {
@@ -81,10 +89,37 @@ class _RadioScreenState extends State<RadioScreen> {
       _meshService = MeshService()..load();
       _userMap = UserMapService(radio.mqtt);
     }
+    if (AppPlatform.android) {
+      _fullscreenRadio = context.read<RadioController>()
+        ..addListener(_syncFullscreen);
+      WidgetsBinding.instance.addObserver(this);
+      _syncFullscreen();
+    }
+  }
+
+  /// Android: POWER ein = Vollbild, POWER aus = Leisten wieder sichtbar
+  void _syncFullscreen({bool force = false}) {
+    final radio = _fullscreenRadio;
+    if (radio == null) return;
+    final on = radio.power;
+    if (!force && on == _fullscreenOn) return;
+    _fullscreenOn = on;
+    unawaited(AndroidFullscreen.apply(on));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Nach Rueckkehr (anderes Programm, Bildauswahl, Rechte-Dialog) blendet
+    // Android die Leisten oft wieder ein: Vollbild erneut setzen
+    if (state == AppLifecycleState.resumed) _syncFullscreen(force: true);
   }
 
   @override
   void dispose() {
+    if (_fullscreenRadio != null) {
+      _fullscreenRadio!.removeListener(_syncFullscreen);
+      WidgetsBinding.instance.removeObserver(this);
+    }
     _sstvService?.dispose();
     _packetRadioService?.dispose();
     _packetTelnet?.dispose();
@@ -148,7 +183,7 @@ class _RadioScreenState extends State<RadioScreen> {
                 gradient: LinearGradient(
                   begin: Alignment.topCenter,
                   end: Alignment.bottomCenter,
-                  colors: Platform.isWindows
+                  colors: Platform.isWindows || AppPlatform.android
                       ? const [CbMetal.backdropTop, CbMetal.backdropBottom]
                       : const [CbColors.bgTop, CbColors.bgBottom],
                 ),
@@ -277,127 +312,401 @@ class _RadioScreenState extends State<RadioScreen> {
     BoxConstraints c,
   ) {
     final width = math.min(c.maxWidth, 560.0);
-    // POC-Funkgeraete: kleines Display (z. B. 240 x 320) oder wenig Hoehe
-    final compact = width < 340 || c.maxHeight < 600;
-    final pad = compact ? 5.0 : 10.0;
-    final gap = compact ? 6.0 : 10.0;
-    final keyHeight = compact ? 34.0 : 44.0;
-    // Grosse PTT-Taste; auf hohen Displays fuellt sie den freien Platz
-    final pttHeight = (c.maxHeight * 0.21)
-        .clamp(compact ? 52.0 : 76.0, 200.0)
-        .toDouble();
-    // Unter 380 px Breite wird die Reglerreihe verkleinert (Beschriftungen
-    // wie "CLARIFIER" sind breiter als der Regler selbst)
-    final knobSize = ((width - 2 * pad - 80) / 4).clamp(72.0, 96.0).toDouble();
+    // Grosse Handys: etwas luftiger. Sonst (Android-7-Handys, POC) knapp,
+    // damit alles ohne Schieben auf den Bildschirm passt.
+    final roomy = c.maxHeight >= 700 && width >= 340;
+    final outer = roomy ? 5.0 : 3.0;
+    final inner = roomy ? 8.0 : 5.0;
+    final gap = roomy ? 6.0 : 4.0;
+    final headerH = roomy ? 50.0 : 34.0;
+    final keyH = roomy ? 34.0 : 30.0;
+    final keySpace = roomy ? 6.0 : 4.0;
+    final keysH = 4 * keyH + 3 * keySpace;
+    final netKeyH = roomy ? 34.0 : 30.0;
+    final netH = netKeyH + (roomy ? 12.0 : 10.0);
+    // PTT-Feld: Taste selbst nie unter 50 px; bleibt in der Mitte Luft,
+    // waechst es (siehe unten)
+    final pttMin = roomy ? 96.0 : 72.0;
+    final pttMax = roomy ? 140.0 : 100.0;
+    final statusH = roomy ? 28.0 : 24.0;
+    // Rahmen des Gehaeuses (_androidBody) zaehlt mit
+    const border = 1.4;
+    final content = width - 2 * outer - 2 * inner - 2 * border;
+    final fixedBase =
+        2 * outer +
+        2 * inner +
+        2 * border +
+        headerH +
+        keysH +
+        netH +
+        statusH +
+        5 * gap;
+    // Hat die Mitte (Display, Spektrum, Stationen, Regler) mehr als ihr
+    // Mindestmass, bekommt die PTT-Taste die Haelfte davon dazu
+    final spare = c.maxHeight - fixedBase - pttMin;
+    final pttH =
+        pttMin +
+        ((spare - _AndroidMiddlePlan.allMinimums(gap)) * 0.5).clamp(
+          0.0,
+          pttMax - pttMin,
+        );
+    final middle = spare - (pttH - pttMin);
+    final plan = _AndroidMiddlePlan.compute(
+      height: middle,
+      width: content,
+      gap: gap,
+    );
+
+    final keys = _androidKeys(context, r, keyH, keySpace, roomy ? 13 : 11);
+    final net = SizedBox(
+      height: netH,
+      child: NetSwitch(
+        network: r.network,
+        link: r.mqtt.state,
+        power: r.power,
+        inline: true,
+        inlineKeyHeight: netKeyH,
+        onSelect: (net) => unawaited(_selectNetwork(r, net)),
+      ),
+    );
+    final Widget body;
+    if (plan != null) {
+      // Alles passt: nichts muss geschoben werden
+      body = Column(
+        children: [
+          SizedBox(height: headerH, child: _androidHeader(r, !roomy)),
+          SizedBox(height: gap),
+          SizedBox(
+            key: const ValueKey('android-middle'),
+            height: middle,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                _androidLcd(r, content, plan.lcd),
+                SizedBox(height: gap),
+                _androidSpectrum(r, plan.spectrum, roomy),
+                if (plan.stations > 0) ...[
+                  SizedBox(height: gap),
+                  SizedBox(height: plan.stations, child: _onlineStations(r)),
+                ],
+                SizedBox(height: gap),
+                _androidKnobCard(r, plan.knobs),
+              ],
+            ),
+          ),
+          SizedBox(height: gap),
+          keys,
+          SizedBox(height: gap),
+          net,
+          SizedBox(height: gap),
+          SizedBox(height: pttH, child: _androidPttPanel(r, !roomy)),
+          SizedBox(height: gap),
+          _androidStatusBar(context, r, statusH, plan.stations == 0),
+        ],
+      );
+    } else {
+      // Sehr kleines Display (POC): Mitte schiebbar, PTT bleibt fest unten
+      body = Column(
+        children: [
+          SizedBox(height: headerH, child: _androidHeader(r, !roomy)),
+          SizedBox(height: gap),
+          Expanded(
+            child: SingleChildScrollView(
+              key: const ValueKey('android-scroll'),
+              child: Column(
+                children: [
+                  _androidLcd(r, content, content * 154 / 450),
+                  SizedBox(height: gap),
+                  _androidSpectrum(r, 104, false),
+                  SizedBox(height: gap),
+                  SizedBox(height: 64, child: _onlineStations(r)),
+                  SizedBox(height: gap),
+                  _androidKnobCard(r, 84),
+                  SizedBox(height: gap),
+                  keys,
+                  SizedBox(height: gap),
+                  net,
+                ],
+              ),
+            ),
+          ),
+          SizedBox(height: gap),
+          SizedBox(height: pttH, child: _androidPttPanel(r, !roomy)),
+          SizedBox(height: gap),
+          _androidStatusBar(context, r, statusH, false),
+        ],
+      );
+    }
     return Center(
       child: SizedBox(
         key: const ValueKey('android-layout'),
         width: width,
-        child: Column(
-          children: [
-            Padding(
-              padding: EdgeInsets.fromLTRB(pad, compact ? 2 : 6, pad, gap),
-              child: _androidTopBar(r, compact),
+        child: Padding(
+          padding: EdgeInsets.all(outer),
+          child: _androidBody(compact: !roomy, padding: inner, child: body),
+        ),
+      ),
+    );
+  }
+
+  /// Display in der gegebenen Hoehe ueber die volle Breite: breit gezeichnet
+  /// und passend verkleinert (Seitenverhaeltnis wie in der Vorlage)
+  Widget _androidLcd(RadioController r, double width, double height) {
+    final renderWidth = math.max(360.0, width * _lcdNaturalHeight / height);
+    return SizedBox(
+      width: width,
+      height: height,
+      child: FittedBox(
+        child: SizedBox(
+          width: renderWidth,
+          child: LcdDisplay(radio: r, compact: true, showFlags: false),
+        ),
+      ),
+    );
+  }
+
+  /// Hoehe des Displays (LcdDisplay compact, Android) in voller Groesse
+  static const double _lcdNaturalHeight = 154;
+
+  Widget _androidSpectrum(RadioController r, double height, bool roomy) =>
+      SizedBox(
+        key: const ValueKey('android-spectrum'),
+        height: height,
+        child: _androidCard(
+          padding: roomy ? 9 : 6,
+          child: _SpectrumAnalyzer(radio: r, narrow: true),
+        ),
+      );
+
+  Widget _androidKnobCard(RadioController r, double height) {
+    final knobSize = (height - 12 - 22).clamp(30.0, 60.0).toDouble();
+    return SizedBox(
+      height: height,
+      child: _androidCard(
+        padding: 6,
+        child: Center(child: _androidKnobs(r, knobSize)),
+      ),
+    );
+  }
+
+  /// Metallplatte wie am PC, Innenabstand frei waehlbar
+  Widget _androidCard({required double padding, required Widget child}) =>
+      BakedPaint(
+        painter: const MetalPanelPainter(),
+        child: SizedBox.expand(
+          child: Padding(padding: EdgeInsets.all(padding), child: child),
+        ),
+      );
+
+  /// Statusleiste; fehlt die Stationsliste (wenig Hoehe), oeffnet ein Tipp
+  /// sie als Blatt von unten
+  Widget _androidStatusBar(
+    BuildContext context,
+    RadioController r,
+    double height,
+    bool opensStations,
+  ) {
+    final bar = SizedBox(
+      key: const ValueKey('android-status'),
+      height: height,
+      child: _windowsStatus(r),
+    );
+    if (!opensStations) return bar;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () => _showStationsSheet(context),
+      child: bar,
+    );
+  }
+
+  void _showStationsSheet(BuildContext context) {
+    unawaited(
+      showModalBottomSheet<void>(
+        context: context,
+        backgroundColor: CbMetal.body,
+        builder: (sheetContext) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: SizedBox(
+              height: 260,
+              child: ChangeNotifierProvider<RadioController>.value(
+                value: context.read<RadioController>(),
+                child: Consumer<RadioController>(
+                  builder: (context, radio, _) => _onlineStations(radio),
+                ),
+              ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Reglerreihe: jeder Regler verkleinert sich in seinem Viertel, falls
+  /// die Beschriftung (z. B. "CLARIFIER") breiter ist als der Platz
+  Widget _androidKnobs(RadioController r, double knobSize) {
+    final knobs = (_knobs(r, knobSize, chromeStyle: true) as Row).children;
+    return Row(
+      children: [
+        for (final knob in knobs)
+          Expanded(
+            child: FittedBox(fit: BoxFit.scaleDown, child: knob),
+          ),
+      ],
+    );
+  }
+
+  /// Gehaeuse aus gebuerstetem Metall mit vier Schrauben (wie am PC)
+  Widget _androidBody({
+    required bool compact,
+    required double padding,
+    required Widget child,
+  }) {
+    Widget screw(Alignment a) => Align(
+      alignment: a,
+      child: Padding(
+        padding: EdgeInsets.all(compact ? 3 : 5),
+        child: SizedBox.square(
+          dimension: compact ? 9 : 13,
+          child: const CustomPaint(painter: _ScrewPainter()),
+        ),
+      ),
+    );
+    return Container(
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [CbMetal.bodyTop, CbMetal.body, CbMetal.bodyBottom],
+        ),
+        borderRadius: BorderRadius.circular(compact ? 10 : 16),
+        border: Border.all(color: CbMetal.edgeLight, width: 1.4),
+        boxShadow: const [
+          BoxShadow(
+            color: Colors.black54,
+            blurRadius: 14,
+            offset: Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Positioned.fill(
+            child: IgnorePointer(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(compact ? 10 : 16),
+                child: const BakedPaint(painter: BrushedMetalPainter()),
+              ),
+            ),
+          ),
+          for (final a in const [
+            Alignment.topLeft,
+            Alignment.topRight,
+            Alignment.bottomLeft,
+            Alignment.bottomRight,
+          ])
+            IgnorePointer(child: screw(a)),
+          Padding(padding: EdgeInsets.all(padding), child: child),
+        ],
+      ),
+    );
+  }
+
+  /// Kopfzeile: CB-FUNK, Baender, Power-Taste. Kompakt (POC): eine Zeile.
+  Widget _androidHeader(RadioController r, bool compact) => compact
+      ? SizedBox(
+          height: 34,
+          child: Row(
+            children: [
+              const SizedBox(width: 6),
+              const Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: GlowText(
+                    'CB-FUNK',
+                    style: TextStyle(
+                      fontSize: 22,
+                      fontWeight: FontWeight.w900,
+                      letterSpacing: 2,
+                      color: Color(0xFFE2B866),
+                    ),
+                    glow: Shadow(color: Color(0x80FFB84D), blurRadius: 8),
+                  ),
+                ),
+              ),
+              KeyedSubtree(
+                key: const ValueKey('android-power'),
+                child: FittedBox(child: _desktopPowerButton(r)),
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
+        )
+      : Row(
+          children: [
+            SizedBox(width: compact ? 6 : 10),
             Expanded(
-              child: SingleChildScrollView(
-                key: const ValueKey('android-scroll'),
-                padding: EdgeInsets.symmetric(horizontal: pad),
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
                 child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    _androidFit(320, LcdDisplay(radio: r)),
-                    SizedBox(height: gap),
-                    _androidFit(380, _knobs(r, knobSize)),
-                    SizedBox(height: gap),
-                    _androidKeys(context, r, keyHeight, compact),
-                    _androidStatus(r, compact),
-                    SizedBox(height: gap),
+                    GlowText(
+                      'CB-FUNK',
+                      style: TextStyle(
+                        fontSize: compact ? 24 : 34,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: 2,
+                        color: const Color(0xFFE2B866),
+                      ),
+                      glow: const Shadow(
+                        color: Color(0x80FFB84D),
+                        blurRadius: 10,
+                      ),
+                    ),
+                    Text(
+                      'CB-80 · FM · AM · USB · LSB',
+                      style: TextStyle(
+                        fontSize: compact ? 9 : 12,
+                        letterSpacing: 0.6,
+                        color: CbMetal.text,
+                      ),
+                    ),
                   ],
                 ),
               ),
             ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(pad, gap, pad, pad),
-              child: SizedBox(
-                height: pttHeight,
-                child: _androidPtt(r, compact),
+            KeyedSubtree(
+              key: const ValueKey('android-power'),
+              child: _desktopPowerButton(r),
+            ),
+            if (!compact) ...[
+              const SizedBox(width: 8),
+              const Text(
+                'POWER',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.2,
+                  color: CbMetal.text,
+                ),
               ),
-            ),
+              const SizedBox(width: 10),
+            ] else
+              const SizedBox(width: 4),
           ],
-        ),
-      ),
-    );
-  }
-
-  /// Schmaler als [minWidth]: verkleinern statt abschneiden
-  Widget _androidFit(double minWidth, Widget child) => LayoutBuilder(
-    builder: (context, c) => c.maxWidth >= minWidth
-        ? child
-        : FittedBox(
-            fit: BoxFit.scaleDown,
-            alignment: Alignment.topCenter,
-            child: SizedBox(width: minWidth, child: child),
-          ),
-  );
-
-  Widget _androidTopBar(RadioController r, bool compact) {
-    final powerColor = r.power ? CbColors.accentRed : CbColors.textDim;
-    Widget net(String label, FunkNet n) => SizedBox(
-      width: compact ? 52 : 68,
-      child: RadioKey(
-        key: ValueKey('android-net-${n.name}'),
-        label: label,
-        active: r.network == n,
-        onTap: () => unawaited(_selectNetwork(r, n)),
-        height: compact ? 32 : 40,
-        fontSize: compact ? 12 : 14,
-      ),
-    );
-    return Row(
-      children: [
-        IconButton(
-          key: const ValueKey('android-power'),
-          tooltip: 'Power',
-          onPressed: r.togglePower,
-          iconSize: compact ? 22 : 30,
-          icon: Icon(Icons.power_settings_new, color: powerColor),
-          style: IconButton.styleFrom(
-            side: BorderSide(color: powerColor, width: 2),
-            minimumSize: Size.square(compact ? 34 : 46),
-            padding: EdgeInsets.zero,
-            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-          ),
-        ),
-        SizedBox(width: compact ? 6 : 10),
-        Expanded(
-          child: Text(
-            'CB-FUNK',
-            maxLines: 1,
-            overflow: TextOverflow.clip,
-            softWrap: false,
-            style: TextStyle(
-              fontSize: compact ? 15 : 22,
-              fontWeight: FontWeight.w800,
-              letterSpacing: compact ? 1 : 2,
-              color: CbColors.silverDark,
-            ),
-          ),
-        ),
-        net('CB 1', FunkNet.cb1),
-        SizedBox(width: compact ? 4 : 8),
-        net('CB 2', FunkNet.cb2),
-      ],
-    );
-  }
+        );
 
   Widget _androidKeys(
     BuildContext context,
     RadioController r,
     double height,
-    bool compact,
+    double space,
+    double fontSize,
   ) {
-    final fontSize = compact ? 11.0 : 13.0;
-    final space = compact ? 5.0 : 8.0;
     Widget key(
       String id,
       String label,
@@ -412,10 +721,11 @@ class _RadioScreenState extends State<RadioScreen> {
       textColor: color,
       height: height,
       fontSize: fontSize,
+      raisedStyle: true,
     );
 
-    Widget row(List<Widget> keys) => Padding(
-      padding: EdgeInsets.only(bottom: space),
+    Widget row(List<Widget> keys, {bool last = false}) => Padding(
+      padding: EdgeInsets.only(bottom: last ? 0 : space),
       child: Row(
         children: [
           for (var i = 0; i < keys.length; i++) ...[
@@ -430,7 +740,7 @@ class _RadioScreenState extends State<RadioScreen> {
     Widget packetKey() {
       Widget build({bool unread = false}) => key(
         'pkt',
-        unread ? 'PKT 24 ✉' : 'PKT 24',
+        unread ? 'PKT · CH 24 ✉' : 'PKT · CH 24',
         () => _openDigital(r, DigitalOverlayMode.packet),
         active: _digitalOverlay == DigitalOverlayMode.packet,
         color: unread ? const Color(0xFFFFC666) : null,
@@ -452,7 +762,7 @@ class _RadioScreenState extends State<RadioScreen> {
           key('scan', 'SCAN', r.toggleScan, active: r.scanning),
         ]),
         row([
-          key('ch9', 'CH 9', r.channel9, color: CbColors.accentRed),
+          key('ch9', 'CH 9', r.channel9, color: const Color(0xFFFF6A5A)),
           key('ch19', 'CH 19', r.channel19),
           key('nb', 'NB/ANL', r.toggleNb, active: r.noiseBlanker),
           key('echo', 'ECHO', r.toggleEcho, active: r.echo),
@@ -468,10 +778,10 @@ class _RadioScreenState extends State<RadioScreen> {
           key('setup', 'SETUP', () => showSettings(context)),
           key('aprs', 'APRS', () => setState(() => _showMap = true)),
         ]),
-        row([
+        row(last: true, [
           key(
             'sstv',
-            'SSTV 25',
+            'SSTV · CH 25',
             () => _openDigital(r, DigitalOverlayMode.sstv),
             active: _digitalOverlay == DigitalOverlayMode.sstv,
           ),
@@ -492,133 +802,126 @@ class _RadioScreenState extends State<RadioScreen> {
     );
   }
 
-  Widget _androidStatus(RadioController r, bool compact) {
-    final online = r.mqtt.state == LinkState.online;
-    final net = r.network == FunkNet.cb2 ? 'CB 2' : 'CB 1';
-    final head = !r.power
-        ? 'Aus'
-        : online
-        ? (r.scanning && !r.audio.rxActive
-              ? '$net · Suchlauf läuft …'
-              : '$net online · ${r.stationsOnChannel} Station(en) auf '
-                    'Kanal ${r.channel}')
-        : r.mqtt.state == LinkState.connecting
-        ? '$net: verbinde …'
-        : '$net offline';
-    return Container(
-      key: const ValueKey('android-status'),
-      width: double.infinity,
-      padding: EdgeInsets.symmetric(horizontal: 10, vertical: compact ? 5 : 8),
-      decoration: BoxDecoration(
-        color: const Color(0xFF1E2024),
-        borderRadius: BorderRadius.circular(10),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(
-                Icons.circle,
-                size: compact ? 8 : 10,
-                color: online ? CbColors.online : CbColors.textDim,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  head,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: compact ? 11 : 13,
-                    color: CbColors.text,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 3),
-          ValueListenableBuilder<double>(
-            valueListenable: r.sMeterListenable,
-            builder: (context, _, _) => Text(
-              r.statusDetail,
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: compact ? 10 : 12,
-                color: CbColors.textDim,
-              ),
-            ),
-          ),
-        ],
-      ),
+  /// PTT-Feld: grosse rote PTT-Taste ueber die volle Breite (die
+  /// Lautsprecher-/Mikrofon-Riffelung der Vorlage macht ihr Platz)
+  Widget _androidPttPanel(RadioController r, bool compact) {
+    return _androidCard(
+      padding: compact ? 5 : 7,
+      child: _androidPtt(r, compact),
     );
   }
 
   /// Unterzeile der PTT-Taste (wie am PC: Sperre, Digital, Gateway)
   static String _androidPttHint(RadioController r) {
-    if (!r.mqtt.moderation.mayTransmit && !r.parrot) return 'gesperrt';
-    if (r.digitalTransmitActive) return 'Digitalsignal wird übertragen';
+    if (!r.mqtt.moderation.mayTransmit && !r.parrot) return 'GESPERRT';
+    if (r.digitalTransmitActive) return 'DIGITALSENDUNG';
+    if (r.transmitting) {
+      return r.toggleInsteadOfHold ? 'SENDET · ANTIPPEN = AUS' : 'SENDET';
+    }
     return switch (r.gatewayActivity) {
-      GatewayActivity.netToRadio => 'Gateway: Netz → Funk',
-      GatewayActivity.radioToNet => 'Gateway: Funk → Netz',
+      GatewayActivity.netToRadio => 'GATEWAY: NETZ → FUNK',
+      GatewayActivity.radioToNet => 'GATEWAY: FUNK → NETZ',
       GatewayActivity.idle =>
         r.gatewayEnabled
-            ? 'Gateway aktiv – gesendet wird am Funkgerät'
-            : 'gedrückt halten zum Sprechen',
+            ? 'GATEWAY AKTIV'
+            : r.toggleInsteadOfHold
+            ? 'ANTIPPEN ZUM SENDEN'
+            : 'GEDRÜCKT HALTEN',
     };
   }
 
-  Widget _androidPtt(RadioController r, bool compact) => GestureDetector(
-    key: const ValueKey('android-ptt'),
-    behavior: HitTestBehavior.opaque,
-    onTapDown: (_) => r.pttDown(),
-    onTapUp: (_) => r.pttUp(),
-    onTapCancel: r.pttUp,
-    child: AnimatedContainer(
-      duration: const Duration(milliseconds: 80),
-      width: double.infinity,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(compact ? 16 : 28),
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: _pttRed(r)
-              ? const [Color(0xFF8E2A2A), Color(0xFF5A1818)]
-              : _pttAmber(r)
-              ? const [Color(0xFFB8781E), Color(0xFF7A4A10)]
-              : const [CbColors.metal, CbColors.metalDark],
+  /// Rote PTT-Taste. Senden bzw. Gateway Netz -> Funk: hell leuchtend,
+  /// Gateway Funk -> Netz: bernstein (wie am PC).
+  Widget _androidPtt(RadioController r, bool compact) {
+    final red = _pttRed(r);
+    final amber = _pttAmber(r);
+    final colors = red
+        ? const [Color(0xFFFF7A64), Color(0xFFE5291F), Color(0xFFA0150F)]
+        : amber
+        ? const [Color(0xFFF2B54A), Color(0xFFC07A18), Color(0xFF7A4A10)]
+        : const [Color(0xFFD9483D), Color(0xFFB0251E), Color(0xFF741411)];
+    // Rohe Fingerereignisse statt Tipp-Erkennung: Die Taste bleibt gedrueckt,
+    // solange der Finger auf dem Bildschirm liegt, auch wenn er wackelt oder
+    // von der Taste rutscht. Erst Anheben loest. Halten/Umschalten wie in
+    // den Einstellungen (pttPress/pttRelease, wie bei Geraetetasten).
+    return Listener(
+      key: const ValueKey('android-ptt'),
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (e) {
+        if (_pttPointer != null) return; // zweiter Finger zaehlt nicht
+        _pttPointer = e.pointer;
+        r.pttPress();
+      },
+      onPointerUp: (e) => _pttLifted(r, e.pointer),
+      onPointerCancel: (e) => _pttLifted(r, e.pointer),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 80),
+        width: double.infinity,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(compact ? 18 : 40),
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: colors,
+          ),
+          border: Border.all(color: const Color(0xFF3A0B09), width: 2),
+          boxShadow: [
+            const BoxShadow(
+              color: Color(0xB0000000),
+              offset: Offset(0, 4),
+              blurRadius: 6,
+            ),
+            if (red || amber)
+              BoxShadow(
+                color: (red ? const Color(0xFFFF3B2E) : const Color(0xFFFFB13B))
+                    .withValues(alpha: 0.7),
+                blurRadius: 18,
+                spreadRadius: 1,
+              ),
+          ],
         ),
-        border: Border.all(color: Colors.black, width: compact ? 2 : 3),
-      ),
-      child: FittedBox(
-        fit: BoxFit.scaleDown,
-        child: Padding(
-          padding: const EdgeInsets.all(6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                'PTT',
-                style: TextStyle(
-                  fontSize: compact ? 28 : 40,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 4,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'PTT',
+                  style: TextStyle(
+                    fontSize: compact ? 34 : 46,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: 4,
+                    color: Colors.white,
+                    height: 1.05,
+                    shadows: const [
+                      Shadow(color: Color(0x99000000), offset: Offset(0, 2)),
+                    ],
+                  ),
                 ),
-              ),
-              Text(
-                _androidPttHint(r),
-                style: TextStyle(
-                  fontSize: compact ? 10 : 13,
-                  color: CbColors.textDim,
+                Text(
+                  _androidPttHint(r),
+                  style: TextStyle(
+                    fontSize: compact ? 10 : 12,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: 0.8,
+                    color: const Color(0xFFFFE6E0),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
+
+  void _pttLifted(RadioController r, int pointer) {
+    if (pointer != _pttPointer) return;
+    _pttPointer = null;
+    r.pttRelease();
+  }
 
   Widget _landscape(
     BuildContext context,
@@ -884,7 +1187,7 @@ class _RadioScreenState extends State<RadioScreen> {
 
   Widget _desktopPowerButton(RadioController r) {
     final color = r.power ? CbColors.accentRed : CbColors.textDim;
-    if (!Platform.isWindows) {
+    if (!Platform.isWindows && !AppPlatform.android) {
       return IconButton(
         iconSize: 42,
         onPressed: r.togglePower,
@@ -1664,8 +1967,12 @@ class _RadioScreenState extends State<RadioScreen> {
 }
 
 class _SpectrumAnalyzer extends StatefulWidget {
-  const _SpectrumAnalyzer({required this.radio, this.sdr});
+  const _SpectrumAnalyzer({required this.radio, this.sdr, this.narrow = false});
   final RadioController radio;
+
+  /// Android-Hochformat: Anzeigen der Kopfzeile verkleinern sich auf die
+  /// Breite, Titel "SPEKTRUM"
+  final bool narrow;
 
   /// SDR-Empfang: laeuft er, kommen seine Kanalbalken zusaetzlich ins Bild
   final SdrService? sdr;
@@ -1691,83 +1998,80 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
   Widget build(BuildContext context) {
     final radio = widget.radio;
     final online = radio.mqtt.state == LinkState.online;
+    final flags = <Widget>[
+      _spectrumFlag('TX', radio.transmitting, const Color(0xFFFF514A)),
+      ValueListenableBuilder<double>(
+        valueListenable: radio.sMeterListenable,
+        builder: (context, _, _) => _spectrumFlag(
+          'RX',
+          !radio.transmitting && radio.rxIndicator,
+          const Color(0xFF55F28A),
+        ),
+      ),
+      _spectrumFlag('SCAN', radio.scanning, const Color(0xFFFFD27F)),
+      _spectrumFlag('PAP', radio.parrot, const Color(0xFFDC9BFF)),
+      _spectrumFlag('NB', radio.noiseBlanker, const Color(0xFF66D8FF)),
+      _spectrumFlag('ECHO', radio.echo, const Color(0xFFFFAA65)),
+      _spectrumFlag('RB', radio.beep, const Color(0xFF83B8FF)),
+      _spectrumFlag('EXT', radio.externalMicActive, const Color(0xFF5AE0D1)),
+      _spectrumFlag('GW', radio.gatewayEnabled, const Color(0xFF8FDB72)),
+    ];
     return Column(
       children: [
         SizedBox(
-          height: 24,
-          child: Row(
-            children: [
-              Icon(
-                Icons.circle,
-                size: 9,
-                color: online ? CbColors.online : const Color(0xFF6E767B),
-              ),
-              const SizedBox(width: 6),
-              Text(
-                online ? 'ONLINE' : 'OFFLINE',
-                style: const TextStyle(
-                  color: CbMetal.text,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.5,
-                ),
-              ),
-              const SizedBox(width: 8),
-              _spectrumFlag('TX', radio.transmitting, const Color(0xFFFF514A)),
-              ValueListenableBuilder<double>(
-                valueListenable: radio.sMeterListenable,
-                builder: (context, _, _) => _spectrumFlag(
-                  'RX',
-                  !radio.transmitting && radio.rxIndicator,
-                  const Color(0xFF55F28A),
-                ),
-              ),
-              _spectrumFlag('SCAN', radio.scanning, const Color(0xFFFFD27F)),
-              _spectrumFlag('PAP', radio.parrot, const Color(0xFFDC9BFF)),
-              _spectrumFlag('NB', radio.noiseBlanker, const Color(0xFF66D8FF)),
-              _spectrumFlag('ECHO', radio.echo, const Color(0xFFFFAA65)),
-              _spectrumFlag('RB', radio.beep, const Color(0xFF83B8FF)),
-              _spectrumFlag(
-                'EXT',
-                radio.externalMicActive,
-                const Color(0xFF5AE0D1),
-              ),
-              _spectrumFlag(
-                'GW',
-                radio.gatewayEnabled,
-                const Color(0xFF8FDB72),
-              ),
-              const Spacer(),
-              // Legende nur bei laufendem SDR (sonst alles wie bisher)
-              AnimatedBuilder(
-                animation: _pulse,
-                builder: (context, _) => widget.sdr?.spectrum == null
-                    ? const SizedBox.shrink()
-                    : const Padding(
-                        key: Key('spectrum-sdr-legend'),
-                        padding: EdgeInsets.only(right: 8),
-                        child: Text(
-                          '▮ SDR',
-                          style: TextStyle(
-                            color: _sdrBarColor,
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: 0.6,
-                          ),
-                        ),
+          height: widget.narrow ? 18 : 24,
+          child: widget.narrow
+              ? _narrowHeader(online, flags)
+              : Row(
+                  children: [
+                    Icon(
+                      Icons.circle,
+                      size: 9,
+                      color: online ? CbColors.online : const Color(0xFF6E767B),
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      online ? 'ONLINE' : 'OFFLINE',
+                      style: const TextStyle(
+                        color: CbMetal.text,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5,
                       ),
-              ),
-              const Text(
-                'SPECTRUM · 1–80',
-                style: TextStyle(
-                  color: CbMetal.cream,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: 0.8,
+                    ),
+                    const SizedBox(width: 8),
+                    ...flags,
+                    const Spacer(),
+                    // Legende nur bei laufendem SDR (sonst alles wie bisher)
+                    AnimatedBuilder(
+                      animation: _pulse,
+                      builder: (context, _) => widget.sdr?.spectrum == null
+                          ? const SizedBox.shrink()
+                          : const Padding(
+                              key: Key('spectrum-sdr-legend'),
+                              padding: EdgeInsets.only(right: 8),
+                              child: Text(
+                                '▮ SDR',
+                                style: TextStyle(
+                                  color: _sdrBarColor,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.6,
+                                ),
+                              ),
+                            ),
+                    ),
+                    const Text(
+                      'SPECTRUM · 1–80',
+                      style: TextStyle(
+                        color: CbMetal.cream,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: 0.8,
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ],
-          ),
         ),
         const SizedBox(height: 3),
         Expanded(
@@ -1811,6 +2115,59 @@ class _SpectrumAnalyzerState extends State<_SpectrumAnalyzer>
       ],
     );
   }
+
+  /// Android-Hochformat: Anzeigen verkleinern sich statt ueberzulaufen
+  Widget _narrowHeader(bool online, List<Widget> flags) => Row(
+    children: [
+      Expanded(
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.circle,
+                size: 9,
+                color: online ? CbColors.online : const Color(0xFF6E767B),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                online ? 'ONLINE' : 'OFFLINE',
+                style: const TextStyle(
+                  color: CbMetal.text,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.5,
+                ),
+              ),
+              const SizedBox(width: 6),
+              ...flags,
+            ],
+          ),
+        ),
+      ),
+      const SizedBox(width: 6),
+      Container(
+        width: 8,
+        height: 8,
+        decoration: BoxDecoration(
+          color: const Color(0xFF3FA2FF),
+          borderRadius: BorderRadius.circular(1.5),
+        ),
+      ),
+      const SizedBox(width: 5),
+      const Text(
+        'SPEKTRUM',
+        style: TextStyle(
+          color: Color(0xFF7FC8FF),
+          fontSize: 10,
+          fontWeight: FontWeight.w800,
+          letterSpacing: 0.8,
+        ),
+      ),
+    ],
+  );
 
   Widget _spectrumFlag(String label, bool active, Color color) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 2),
@@ -1862,15 +2219,20 @@ class _SpectrumGridPainter extends CustomPainter {
     final grid = Paint()
       ..color = const Color(0x40789AA3)
       ..strokeWidth = 0.7;
+    // Sehr niedriges Spektrum (Android-Hochformat, POC): nur 0 und -120 dB
+    // beschriften, sonst ueberlappen die Zahlen (PC: immer alle)
+    final allLabels = plot.height / 4 >= 12;
     for (var row = 0; row <= 4; row++) {
       final y = plot.top + plot.height * row / 4;
       canvas.drawLine(Offset(plot.left, y), Offset(plot.right, y), grid);
-      _drawLabel(
-        canvas,
-        '${-row * 30} dB',
-        Offset(plot.left - 5, y - 6),
-        alignRight: true,
-      );
+      if (allLabels || row == 0 || row == 4) {
+        _drawLabel(
+          canvas,
+          '${-row * 30} dB',
+          Offset(plot.left - 5, y - 6),
+          alignRight: true,
+        );
+      }
     }
     for (var channel = 1; channel <= 80; channel += 10) {
       final x = plot.left + (channel - 1) / 80 * plot.width;
@@ -2215,4 +2577,119 @@ class _DesktopDragRegion extends StatelessWidget {
       child: SizedBox.expand(),
     ),
   );
+}
+
+/// Schlitzschraube in den Gehaeuse-Ecken (Android-Hochformat)
+class _ScrewPainter extends CustomPainter {
+  const _ScrewPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final c = size.center(Offset.zero);
+    final r = size.shortestSide / 2;
+    canvas.drawCircle(
+      c.translate(0, 0.8),
+      r,
+      Paint()..color = const Color(0x66000000),
+    );
+    canvas.drawCircle(
+      c,
+      r,
+      Paint()
+        ..shader = const LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [Color(0xFFD7DCDF), Color(0xFF6A7075)],
+        ).createShader(Offset.zero & size),
+    );
+    canvas.save();
+    canvas.translate(c.dx, c.dy);
+    canvas.rotate(-0.6);
+    canvas.drawLine(
+      Offset(-r * 0.7, 0),
+      Offset(r * 0.7, 0),
+      Paint()
+        ..color = const Color(0xFF2A2E31)
+        ..strokeWidth = math.max(1.2, r * 0.28)
+        ..strokeCap = StrokeCap.round,
+    );
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_ScrewPainter oldDelegate) => false;
+}
+
+/// Hoehen der elastischen Mitte im Android-Hochformat (Display, Spektrum,
+/// Stationen, Regler). null = passt nicht, dann wird die Mitte schiebbar.
+class _AndroidMiddlePlan {
+  const _AndroidMiddlePlan(this.lcd, this.spectrum, this.stations, this.knobs);
+
+  final double lcd;
+  final double spectrum;
+
+  /// 0 = Stationsliste weggelassen (per Tipp auf die Statusleiste)
+  final double stations;
+  final double knobs;
+
+  static const double lcdMin = 60;
+  static const double spectrumMin = 86;
+  static const double stationsMin = 50;
+  static const double knobsMin = 66;
+
+  /// Hoehe, ab der alle vier Teile (mit Stationsliste) ihr Mindestmass haben
+  static double allMinimums(double gap) =>
+      lcdMin + spectrumMin + stationsMin + knobsMin + 3 * gap;
+
+  static _AndroidMiddlePlan? compute({
+    required double height,
+    required double width,
+    required double gap,
+  }) {
+    final core = lcdMin + spectrumMin + knobsMin + 2 * gap;
+    if (height < core) return null;
+    final withStations = height >= core + gap + stationsMin;
+    final avail = height - (withStations ? 3 : 2) * gap;
+    // Display hoechstens so hoch, dass es die volle Breite fuellt
+    final lcdMax = math.max(lcdMin, width * RadioScreenLayout.lcdAspect);
+    final mins = [
+      lcdMin,
+      spectrumMin,
+      withStations ? stationsMin : 0.0,
+      knobsMin,
+    ];
+    final maxs = [lcdMax, 160.0, withStations ? 120.0 : 0.0, 100.0];
+    const weights = [3.0, 3.0, 2.0, 2.0];
+    final sizes = [...mins];
+    var extra = avail - sizes.reduce((a, b) => a + b);
+    for (var round = 0; round < 6 && extra > 0.5; round++) {
+      final open = [
+        for (var i = 0; i < 4; i++)
+          if (sizes[i] < maxs[i]) i,
+      ];
+      if (open.isEmpty) break;
+      final total = open.fold<double>(0, (s, i) => s + weights[i]);
+      var used = 0.0;
+      for (final i in open) {
+        final add = math.min(extra * weights[i] / total, maxs[i] - sizes[i]);
+        sizes[i] += add;
+        used += add;
+      }
+      extra -= used;
+    }
+    return _AndroidMiddlePlan(
+      sizes[0].floorToDouble(),
+      sizes[1].floorToDouble(),
+      sizes[2].floorToDouble(),
+      sizes[3].floorToDouble(),
+    );
+  }
+}
+
+/// Feste Werte des Android-Hochformats
+class RadioScreenLayout {
+  RadioScreenLayout._();
+
+  /// Hoehe/Breite des Displays (LcdDisplay compact) bei voller Breite
+  static const double lcdAspect = 154 / 360;
 }

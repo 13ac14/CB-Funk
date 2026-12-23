@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import '../../data/cb_channels.dart';
 import '../../models/enums.dart';
+import '../../platform/app_platform.dart';
 import '../../state/radio_controller.dart';
 import '../theme.dart';
 import 'baked_paint.dart';
@@ -153,6 +154,24 @@ class LcdDisplay extends StatelessWidget {
               ),
             ),
           ],
+          // Android (ohne Zello): Sprecher kommt mit dem Empfang
+          if (AppPlatform.android) ...[
+            SizedBox(height: compact ? 2 : 5),
+            ValueListenableBuilder<double>(
+              valueListenable: radio.sMeterListenable,
+              builder: (context, _, _) => Text(
+                _talkerLabel ?? 'Sprecher: —',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: blue,
+                  fontSize: compact ? 11 : 12,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.4,
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -161,6 +180,18 @@ class LcdDisplay extends StatelessWidget {
       painter: const GlassPainter(radius: 12, innerLine: true),
       child: content,
     );
+  }
+
+  /// Sendende Station ohne Zello (Android)
+  String? get _talkerLabel {
+    if (radio.transmitting) {
+      final own = radio.callSign.trim();
+      return 'TX · ${own.isEmpty ? 'Eigene Station' : own}';
+    }
+    final remote = radio.mqtt.activeTalkerCallSign;
+    if (remote != null) return 'RX · $remote';
+    if (radio.audio.rxActive) return 'RX · Gegenstation';
+    return null;
   }
 
   String get _speakerLabel {

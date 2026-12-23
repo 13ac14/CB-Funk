@@ -6,6 +6,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' hide Path;
 import 'package:provider/provider.dart';
 
+import '../platform/app_platform.dart';
 import '../services/mqtt_service.dart';
 import '../services/user_map/user_map_service.dart';
 import '../state/radio_controller.dart';
@@ -75,7 +76,17 @@ class _UserMapScreenState extends State<UserMapScreen> {
         .toList();
     final net = radio.network == FunkNet.cb1 ? 'CB 1' : 'CB 2';
     final online = radio.mqtt.state == LinkState.online;
-    return Stack(
+    // Android-Hochformat: Hinweise passen sich der schmalen Breite an
+    final narrow =
+        AppPlatform.android && MediaQuery.sizeOf(context).width < 600;
+    final status = _note(
+      online
+          ? '$net · ${placed.length} auf der Karte · '
+                '${stations.length - placed.length} ohne Standort'
+          : '$net · keine Verbindung',
+      const Color(0xE6172028),
+    );
+    final map = Stack(
       fit: StackFit.expand,
       children: [
         FlutterMap(
@@ -151,26 +162,26 @@ class _UserMapScreenState extends State<UserMapScreen> {
             ),
           ),
         ),
-        Positioned(
-          left: 14,
-          bottom: 14,
-          child: _note(
-            online
-                ? '$net · ${placed.length} auf der Karte · '
-                      '${stations.length - placed.length} ohne Standort'
-                : '$net · keine Verbindung',
-            const Color(0xE6172028),
-          ),
-        ),
+        if (narrow)
+          Positioned(
+            left: 14,
+            right: 14,
+            bottom: 14,
+            child: Align(alignment: Alignment.centerLeft, child: status),
+          )
+        else
+          Positioned(left: 14, bottom: 14, child: status),
         if (hidden.isNotEmpty)
           Positioned(
-            left: 170,
-            right: 170,
-            top: 16,
+            left: narrow ? 64 : 170,
+            right: narrow ? 14 : 170,
+            top: narrow ? 76 : 16,
             child: Center(child: _note(_talkText(hidden), _red, large: true)),
           ),
       ],
     );
+    // Android: nicht unter Statusleiste/Kamera-Aussparung zeichnen
+    return AppPlatform.android ? SafeArea(child: map) : map;
   }
 
   static String _talkText(List<UserMapStation> talkers) {

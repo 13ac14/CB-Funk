@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../platform/app_platform.dart';
 import '../services/meshtastic/mesh_history.dart';
 import '../services/meshtastic/mesh_mqtt.dart';
 import '../services/meshtastic/mesh_proto.dart';
@@ -103,6 +104,18 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
 
   MeshService get _mesh => widget.service;
 
+  /// Android-Hochformat: schmale Anordnung ohne Seitwaerts-Schieben
+  bool get _narrow =>
+      AppPlatform.android && MediaQuery.sizeOf(context).width < 600;
+
+  /// Zeile am PC, auf schmalen Bildschirmen umbrechend
+  Widget _flow(List<Widget> children) => Wrap(
+    spacing: 6,
+    runSpacing: 6,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: children,
+  );
+
   void _send() {
     final text = _message.text;
     if (text.trim().isEmpty) return;
@@ -151,14 +164,24 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
               Expanded(child: _mqttSettings(_draft!))
             else ...[
               Expanded(
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    SizedBox(width: 180, child: _conversations()),
-                    const SizedBox(width: 10),
-                    Expanded(child: _messages()),
-                  ],
-                ),
+                child: _narrow
+                    // Hochformat: Gespraeche oben, Nachrichten darunter
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(height: 104, child: _conversations()),
+                          const SizedBox(height: 8),
+                          Expanded(child: _messages()),
+                        ],
+                      )
+                    : Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SizedBox(width: 180, child: _conversations()),
+                          const SizedBox(width: 10),
+                          Expanded(child: _messages()),
+                        ],
+                      ),
               ),
               const SizedBox(height: 8),
               _inputRow(),
@@ -172,6 +195,54 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
   Widget _nodeRow() {
     final busy = _mesh.state == MeshState.connecting;
     final online = _mesh.state == MeshState.connected;
+    if (_narrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Text(
+                'NODE',
+                style: TextStyle(
+                  color: _title,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 9,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: TextField(
+                  controller: _host,
+                  enabled: !online && !busy,
+                  style: const TextStyle(color: _text, fontSize: 12),
+                  decoration: _field('IP oder Name, z. B. 192.168.178.135'),
+                  onChanged: _mesh.setHost,
+                  onSubmitted: (_) => unawaited(_mesh.connect()),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _flow([
+            _button(
+              online || busy ? 'TRENNEN' : 'VERBINDEN',
+              active: online,
+              onPressed: online || busy
+                  ? () => unawaited(_mesh.disconnect())
+                  : _mesh.host.isEmpty
+                  ? null
+                  : () => unawaited(_mesh.connect()),
+            ),
+            _button(
+              _mesh.scanning ? 'SUCHT …' : 'IM NETZ SUCHEN',
+              onPressed: _mesh.scanning ? null : () => unawaited(_mesh.scan()),
+            ),
+            if (_mesh.canImportFromNode)
+              _button('FÜR MQTT ÜBERNEHMEN', onPressed: _importFromNode),
+          ]),
+        ],
+      );
+    }
     return Row(
       children: [
         const Text(
@@ -239,6 +310,41 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
       );
     }
 
+    if (_narrow) {
+      return _flow([
+        const Text(
+          'WEG',
+          style: TextStyle(
+            color: _title,
+            fontWeight: FontWeight.w800,
+            fontSize: 9,
+          ),
+        ),
+        choice('HEIMNETZ (WLAN)', MeshMode.wlan),
+        choice('MQTT (UNTERWEGS)', MeshMode.mqtt),
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 22,
+              child: Checkbox(
+                value: _mesh.autoConnect,
+                visualDensity: VisualDensity.compact,
+                activeColor: _accent,
+                checkColor: _panel,
+                side: const BorderSide(color: Color(0xFF9B7048)),
+                onChanged: (v) => _mesh.setAutoConnect(v ?? false),
+              ),
+            ),
+            const SizedBox(width: 4),
+            const Text(
+              'Beim Start verbinden',
+              style: TextStyle(color: _textDim, fontSize: 9),
+            ),
+          ],
+        ),
+      ]);
+    }
     return Row(
       children: [
         const Text(
@@ -277,6 +383,53 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
     final busy = _mesh.state == MeshState.connecting;
     final online = _mesh.state == MeshState.connected;
     final editing = _draft != null;
+    if (_narrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Text(
+                'BROKER',
+                style: TextStyle(
+                  color: _title,
+                  fontWeight: FontWeight.w800,
+                  fontSize: 9,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: TextField(
+                  controller: _broker,
+                  enabled: !online && !busy,
+                  style: const TextStyle(color: _text, fontSize: 12),
+                  decoration: _field('Adresse des MQTT-Brokers'),
+                  onChanged: _setBroker,
+                  onSubmitted: (_) => unawaited(_mesh.connect()),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          _flow([
+            _button(
+              online || busy ? 'TRENNEN' : 'VERBINDEN',
+              active: online,
+              onPressed: online || busy
+                  ? () => unawaited(_mesh.disconnect())
+                  : editing || _mesh.mqtt.problem != null
+                  ? null
+                  : () => unawaited(_mesh.connect()),
+            ),
+            _button(
+              'EINSTELLUNGEN',
+              active: editing,
+              onPressed: editing ? _closeSettings : _openSettings,
+            ),
+          ]),
+        ],
+      );
+    }
     return Row(
       children: [
         const Text(
@@ -394,83 +547,115 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
                       style: TextStyle(color: _accent, fontSize: 10),
                     ),
                   ),
-                Row(
-                  children: [
-                    _label('PORT'),
-                    const SizedBox(width: 6),
-                    SizedBox(
-                      width: 64,
-                      child: _input(
-                        d.port,
-                        hint: '1883',
-                        enabled: edit,
-                        onChanged: changed,
-                      ),
+                (_narrow ? _flow : (List<Widget> c) => Row(children: c))([
+                  _label('PORT'),
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    width: 64,
+                    child: _input(
+                      d.port,
+                      hint: '1883',
+                      enabled: edit,
+                      onChanged: changed,
                     ),
-                    const SizedBox(width: 12),
-                    _label('HAUPTTHEMA'),
-                    const SizedBox(width: 6),
-                    SizedBox(
-                      width: 120,
-                      child: _input(
-                        d.root,
-                        hint: 'msh/2',
-                        enabled: edit,
-                        onChanged: changed,
-                      ),
+                  ),
+                  const SizedBox(width: 12),
+                  _label('HAUPTTHEMA'),
+                  const SizedBox(width: 6),
+                  SizedBox(
+                    width: 120,
+                    child: _input(
+                      d.root,
+                      hint: 'msh/2',
+                      enabled: edit,
+                      onChanged: changed,
                     ),
-                    const SizedBox(width: 12),
-                    SizedBox(
-                      width: 22,
-                      child: Checkbox(
-                        value: d.tls,
-                        visualDensity: VisualDensity.compact,
-                        activeColor: _accent,
-                        checkColor: _panel,
-                        side: const BorderSide(color: Color(0xFF9B7048)),
-                        onChanged: edit
-                            ? (v) => setState(() => d.tls = v ?? false)
-                            : null,
-                      ),
+                  ),
+                  const SizedBox(width: 12),
+                  SizedBox(
+                    width: 22,
+                    child: Checkbox(
+                      value: d.tls,
+                      visualDensity: VisualDensity.compact,
+                      activeColor: _accent,
+                      checkColor: _panel,
+                      side: const BorderSide(color: Color(0xFF9B7048)),
+                      onChanged: edit
+                          ? (v) => setState(() => d.tls = v ?? false)
+                          : null,
                     ),
-                    const SizedBox(width: 4),
-                    const Text(
-                      'TLS',
-                      style: TextStyle(color: _textDim, fontSize: 10),
-                    ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 4),
+                  const Text(
+                    'TLS',
+                    style: TextStyle(color: _textDim, fontSize: 10),
+                  ),
+                ]),
                 const SizedBox(height: 8),
-                Row(
-                  children: [
-                    _label('BENUTZER'),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _input(
-                        d.user,
-                        hint: 'leer = ohne Anmeldung',
-                        enabled: edit,
-                        onChanged: changed,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    _label('PASSWORT'),
-                    const SizedBox(width: 6),
-                    Expanded(
-                      child: _input(
-                        d.pass,
-                        hint: 'leer = ohne',
-                        enabled: edit,
-                        obscure: d.hidePass,
-                        suffix: _eye(
-                          d.hidePass,
-                          () => setState(() => d.hidePass = !d.hidePass),
+                if (_narrow) ...[
+                  Row(
+                    children: [
+                      SizedBox(width: 62, child: _label('BENUTZER')),
+                      Expanded(
+                        child: _input(
+                          d.user,
+                          hint: 'leer = ohne Anmeldung',
+                          enabled: edit,
+                          onChanged: changed,
                         ),
-                        onChanged: changed,
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      SizedBox(width: 62, child: _label('PASSWORT')),
+                      Expanded(
+                        child: _input(
+                          d.pass,
+                          hint: 'leer = ohne',
+                          enabled: edit,
+                          obscure: d.hidePass,
+                          suffix: _eye(
+                            d.hidePass,
+                            () => setState(() => d.hidePass = !d.hidePass),
+                          ),
+                          onChanged: changed,
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else
+                  Row(
+                    children: [
+                      _label('BENUTZER'),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _input(
+                          d.user,
+                          hint: 'leer = ohne Anmeldung',
+                          enabled: edit,
+                          onChanged: changed,
+                        ),
+                      ),
+                      const SizedBox(width: 12),
+                      _label('PASSWORT'),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: _input(
+                          d.pass,
+                          hint: 'leer = ohne',
+                          enabled: edit,
+                          obscure: d.hidePass,
+                          suffix: _eye(
+                            d.hidePass,
+                            () => setState(() => d.hidePass = !d.hidePass),
+                          ),
+                          onChanged: changed,
+                        ),
+                      ),
+                    ],
+                  ),
                 const SizedBox(height: 8),
                 Row(
                   children: [
@@ -509,8 +694,16 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
                 const SizedBox(height: 10),
                 Row(
                   children: [
-                    _label('KANÄLE (NAME WIE IN DER NODE · SCHLÜSSEL/PSK)'),
-                    const Spacer(),
+                    if (_narrow)
+                      Expanded(
+                        child: _label(
+                          'KANÄLE (NAME WIE IN DER NODE · SCHLÜSSEL/PSK)',
+                        ),
+                      )
+                    else ...[
+                      _label('KANÄLE (NAME WIE IN DER NODE · SCHLÜSSEL/PSK)'),
+                      const Spacer(),
+                    ],
                     _button(
                       '+ KANAL',
                       onPressed: edit && d.channels.length < 8
@@ -536,7 +729,7 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
                           ),
                         ),
                         SizedBox(
-                          width: 130,
+                          width: _narrow ? 96 : 130,
                           child: _input(
                             d.channels[i].name,
                             key: ValueKey('mqtt-channel-name-$i'),
@@ -591,31 +784,67 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
             ),
           ),
           const Divider(height: 1, color: _border),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    d.error ?? '',
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFFFF8C78),
-                      fontSize: 10,
+          if (_narrow)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (d.error != null)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 6),
+                      child: Text(
+                        d.error!,
+                        maxLines: 3,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xFFFF8C78),
+                          fontSize: 10,
+                        ),
+                      ),
+                    ),
+                  Wrap(
+                    alignment: WrapAlignment.end,
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      _button('ABBRECHEN', onPressed: _closeSettings),
+                      _button(
+                        'SPEICHERN',
+                        active: true,
+                        onPressed: edit ? _saveSettings : null,
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 6, 10, 6),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      d.error ?? '',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFFFF8C78),
+                        fontSize: 10,
+                      ),
                     ),
                   ),
-                ),
-                _button('ABBRECHEN', onPressed: _closeSettings),
-                const SizedBox(width: 6),
-                _button(
-                  'SPEICHERN',
-                  active: true,
-                  onPressed: edit ? _saveSettings : null,
-                ),
-              ],
+                  _button('ABBRECHEN', onPressed: _closeSettings),
+                  const SizedBox(width: 6),
+                  _button(
+                    'SPEICHERN',
+                    active: true,
+                    onPressed: edit ? _saveSettings : null,
+                  ),
+                ],
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -654,36 +883,34 @@ class _MeshtasticOverlayState extends State<MeshtasticOverlay> {
 
   Widget _scanRow() => Padding(
     padding: const EdgeInsets.only(top: 6),
-    child: Row(
-      children: [
-        Text(
-          _mesh.scanning
-              ? 'Suche … ${(_mesh.scanProgress * 100).round()} %'
-              : _mesh.scanResults.isEmpty
-              ? 'Keine weitere Node gefunden'
-              : 'Gefunden:',
-          style: const TextStyle(color: _textDim, fontSize: 10),
-        ),
-        const SizedBox(width: 8),
-        for (final host in _mesh.scanResults)
-          Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: ActionChip(
-              label: Text(host, style: const TextStyle(fontSize: 10)),
-              visualDensity: VisualDensity.compact,
-              backgroundColor: _panelLight,
-              labelStyle: const TextStyle(color: _text),
-              side: const BorderSide(color: Color(0xFF9B7048)),
-              onPressed: _mesh.connected
-                  ? null
-                  : () {
-                      _host.text = host;
-                      _mesh.setHost(host);
-                    },
-            ),
+    child: (_narrow ? _flow : (List<Widget> c) => Row(children: c))([
+      Text(
+        _mesh.scanning
+            ? 'Suche … ${(_mesh.scanProgress * 100).round()} %'
+            : _mesh.scanResults.isEmpty
+            ? 'Keine weitere Node gefunden'
+            : 'Gefunden:',
+        style: const TextStyle(color: _textDim, fontSize: 10),
+      ),
+      const SizedBox(width: 8),
+      for (final host in _mesh.scanResults)
+        Padding(
+          padding: const EdgeInsets.only(right: 6),
+          child: ActionChip(
+            label: Text(host, style: const TextStyle(fontSize: 10)),
+            visualDensity: VisualDensity.compact,
+            backgroundColor: _panelLight,
+            labelStyle: const TextStyle(color: _text),
+            side: const BorderSide(color: Color(0xFF9B7048)),
+            onPressed: _mesh.connected
+                ? null
+                : () {
+                    _host.text = host;
+                    _mesh.setHost(host);
+                  },
           ),
-      ],
-    ),
+        ),
+    ]),
   );
 
   Widget _conversations() {

@@ -344,11 +344,14 @@ class _OverlayWindowState extends State<OverlayWindow> {
                   ),
                 ),
                 const SizedBox(height: 38),
-                const Text(
-                  'VERSCHIEBEN',
-                  style: TextStyle(color: Color(0xFFCFB18A), fontSize: 8),
-                ),
-                const SizedBox(width: 6),
+                // Android: Fenster fuellt den Bildschirm, nichts zu verschieben
+                if (!AppPlatform.android) ...[
+                  const Text(
+                    'VERSCHIEBEN',
+                    style: TextStyle(color: Color(0xFFCFB18A), fontSize: 8),
+                  ),
+                  const SizedBox(width: 6),
+                ],
               ],
             ),
           ),
@@ -404,34 +407,23 @@ class _GripPainter extends CustomPainter {
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
-/// Android: Die Fenster sind fuer PC-Breite gestaltet. Auf schmalen oder
-/// niedrigen Bildschirmen (Hochformat, POC-Funkgeraete) wird der Inhalt in
-/// Mindestgroesse gezeichnet und laesst sich verschieben statt abgeschnitten
-/// zu werden.
+/// Android: Die Fenster ordnen sich im Hochformat schmal an und passen in
+/// die Breite. Nur auf sehr niedrigen Displays (POC-Funkgeraete) bekommt der
+/// Inhalt eine Mindesthoehe und laesst sich senkrecht schieben.
 class _AndroidMinSize extends StatelessWidget {
   const _AndroidMinSize({required this.child});
 
-  static const double minWidth = 680;
-  static const double minHeight = 440;
+  static const double minHeight = 560;
 
   final Widget child;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, c) {
-      final width = math.max(c.maxWidth, minWidth);
-      final height = math.max(c.maxHeight, minHeight);
-      Widget content = SizedBox(width: width, height: height, child: child);
-      if (height > c.maxHeight) {
-        content = SingleChildScrollView(child: content);
-      }
-      if (width > c.maxWidth) {
-        content = SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SizedBox(height: c.maxHeight, child: content),
-        );
-      }
-      return content;
+      if (c.maxHeight >= minHeight) return child;
+      return SingleChildScrollView(
+        child: SizedBox(height: minHeight, child: child),
+      );
     },
   );
 }

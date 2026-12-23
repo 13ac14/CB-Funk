@@ -5,6 +5,8 @@ REM Signiert mit secrets\android-key.properties / secrets\android-release.jks
 REM (nie im Git, gut aufheben: ohne diesen Schluessel lassen sich installierte
 REM Apps nicht mehr aktualisieren). Fehlt er, wird mit dem Debug-Schluessel signiert.
 cd /d "%~dp0\.."
+REM Gradle-Zwischenspeicher (mehrere GB) nach D:, falls das SDK dort liegt (C: ist knapp)
+if not defined GRADLE_USER_HOME if exist D:\Android\Sdk set GRADLE_USER_HOME=D:\Android\gradle
 call flutter pub get || exit /b 1
 if not exist secrets\cb2_key.json (
   echo FEHLT: secrets\cb2_key.json - ohne ihn kann CB 2 die Serverdaten nicht lesen
