@@ -1102,9 +1102,15 @@ class RadioController extends ChangeNotifier
   // ---------- Netzwahl ----------
   FunkNet get network => mqtt.network;
 
+  /// Zaehlt Netzwahlen, damit der Start in CB 2 eine Wahl des Nutzers nicht
+  /// ueberstimmt
+  int _networkChoices = 0;
+
   /// Schaltet zwischen CB 1 und CB 2 um. Rueckgabe: Hinweis fuer den Nutzer,
-  /// wenn es nicht geht, sonst null. Nach dem Programmstart gilt immer CB 1.
+  /// wenn es nicht geht, sonst null. Das Programm startet in CB 1 und wechselt
+  /// unter Windows danach von selbst in CB 2 (siehe [startOnCb2]).
   Future<String?> selectNetwork(FunkNet next) async {
+    _networkChoices++;
     if (next == mqtt.network) return null;
     Cb2Server? server;
     if (next == FunkNet.cb2) {
@@ -1116,6 +1122,38 @@ class RadioController extends ChangeNotifier
     await mqtt.switchNetwork(next, server: server, connect: power);
     _changed();
     return null;
+  }
+
+  /// Programmstart (Windows): gleich in CB 2. Die Serverdaten fuer CB 2
+  /// kommen ueber CB 1; bei einer frischen Installation also erst auf CB 1
+  /// warten, bis sie da sind. Kommen sie nicht oder waehlt der Nutzer
+  /// inzwischen selbst ein Netz, bleibt es dabei.
+  Future<void> startOnCb2({Duration wait = const Duration(seconds: 30)}) async {
+    final choices = _networkChoices;
+    bool userChose() => _networkChoices != choices;
+    final config = mqtt.cb2Config;
+    try {
+      await config.load();
+      if (!(await config.current()).complete) {
+        final deadline = DateTime.now().add(wait);
+        while (!(await config.current()).complete) {
+          final left = deadline.difference(DateTime.now());
+          if (left <= Duration.zero || userChose()) break;
+          await config.changes.first
+              .timeout(left, onTimeout: () {})
+              .catchError((_) {});
+        }
+      }
+      if (userChose() || mqtt.network == FunkNet.cb2) return;
+      final problem = await selectNetwork(FunkNet.cb2);
+      if (problem == null) {
+        AppLogger.info('RADIO', 'Start in CB 2');
+      } else {
+        AppLogger.warn('RADIO', 'Start in CB 2 nicht möglich: $problem');
+      }
+    } catch (e) {
+      AppLogger.warn('RADIO', 'Start in CB 2 fehlgeschlagen', e);
+    }
   }
 
   /// Neue Serverdaten: wirken sofort, falls CB 2 gerade laeuft

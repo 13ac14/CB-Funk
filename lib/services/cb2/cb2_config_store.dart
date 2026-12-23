@@ -69,6 +69,9 @@ class Cb2ConfigStore {
 
   bool get hasPublished => _published != null;
 
+  /// Meldet neue oder bestaetigte Serverdaten vom Broker
+  Stream<void> get changes => _changes.stream;
+
   // ------------------------------------------------------------- Speicher
 
   Future<void> load() => _loading ??= _load();

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind, kPrimaryButton;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../platform/android_fullscreen.dart';
@@ -917,6 +918,12 @@ class _RadioScreenState extends State<RadioScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _desktopPttLifted(RadioController r, int pointer) {
+    if (pointer != _pttPointer) return;
+    _pttPointer = null;
+    r.pttUp();
+  }
+
   void _pttLifted(RadioController r, int pointer) {
     if (pointer != _pttPointer) return;
     _pttPointer = null;
@@ -1657,11 +1664,22 @@ class _RadioScreenState extends State<RadioScreen> with WidgetsBindingObserver {
   static bool _pttAmber(RadioController r) =>
       r.gatewayActivity == GatewayActivity.radioToNet;
 
-  Widget _desktopPtt(RadioController r) => GestureDetector(
+  /// Maus: Klick-Erkennung bricht schon bei 1 px Bewegung ab. Deshalb rohe
+  /// Zeigerereignisse: gesendet wird, solange die linke Maustaste unten ist,
+  /// auch wenn die Maus wackelt oder die Taste verlaesst.
+  Widget _desktopPtt(RadioController r) => Listener(
+    key: const ValueKey('desktop-ptt'),
     behavior: HitTestBehavior.opaque,
-    onTapDown: (_) => r.pttDown(),
-    onTapUp: (_) => r.pttUp(),
-    onTapCancel: r.pttUp,
+    onPointerDown: (e) {
+      if (_pttPointer != null) return;
+      if (e.kind == PointerDeviceKind.mouse && e.buttons != kPrimaryButton) {
+        return;
+      }
+      _pttPointer = e.pointer;
+      r.pttDown();
+    },
+    onPointerUp: (e) => _desktopPttLifted(r, e.pointer),
+    onPointerCancel: (e) => _desktopPttLifted(r, e.pointer),
     child: Platform.isWindows
         ? BakedPaint(
             bleed: 12,

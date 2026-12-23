@@ -113,7 +113,11 @@ class CbFunkApp extends StatelessWidget {
               );
             }
             try {
-              r.loadSettings(); // gespeicherte Einstellungen laden
+              final loaded = r.loadSettings(); // gespeicherte Einstellungen
+              // Windows startet in CB 2 (Android bleibt beim Start in CB 1)
+              if (defaultTargetPlatform == TargetPlatform.windows) {
+                unawaited(loaded.then((_) => r.startOnCb2()));
+              }
             } catch (e, st) {
               AppLogger.error(
                 'APP',
